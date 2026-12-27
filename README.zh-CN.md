@@ -19,15 +19,16 @@
 - **SSH 隧道** — 可在连接对话框中为任意网络数据库（MySQL、MariaDB、PostgreSQL、CockroachDB、SQL Server、Oracle、TiDB、ClickHouse、MongoDB、Redis）启用 SSH 隧道：填写跳板机地址/端口、用户名、密码，选择私钥文件（支持带口令的加密 OpenSSH 私钥），或使用 `ssh-agent`（`SSH_AUTH_SOCK`）中已加载的密钥。主机密钥会与 `~/.ssh/known_hosts` 及应用级 known_hosts 文件校验：首次连接会固定新主机密钥（TOFU），之后密钥变化会被当作中间人攻击拒绝。数据库流量经本地 127.0.0.1 监听端口通过 SSH 转发，断开连接时隧道随之关闭；「测试连接」也会经过隧道验证。SSH password与私钥口令和数据库 password 一样只保存在系统凭据存储中。
 - **安全的凭据存储** — 连接信息保存在 `mydb.json`，密码不写入该文件，而是通过 `mygo.Secrets` 存入系统钥匙串（macOS Keychain / Windows Credential Manager / Linux Secret Service）；系统钥匙串不可用时回退到权限为 `0600` 的 `secrets.json`。
 - **数据库对象浏览** — 连接成功后后台加载数据库/Schema、表、视图、列、主键与索引；侧边栏支持按表名筛选、刷新、右键菜单（打开数据、在新标签中查询、复制名称）。
-- **SQL 编辑器** — 基于 MyGo 的代码编辑器（`ui/editor`），带 SQL 语法高亮、行号、多光标、撤销重做、查找替换与软换行；`⌘⏎` 一次执行多条语句（选中文本时只执行选中部分），`⌘⇧⏎` 只运行光标所在的单条语句——由区分数据库方言的词法分析器切分，字符串、注释、带引号的标识符以及 PostgreSQL 美元引用体中的分号不会被误拆；破坏性语句同样会先确认。查询工具栏的 **格式化 / Format**、`⌥⇧F` 或命令面板可格式化选中内容或整个编辑器（关键字大写、顶层子句各占一行、JOIN/ON 与 AND/OR 缩进、CREATE TABLE 每列一行），作为一次可撤销编辑，字符串、带引号标识符、注释与美元引用体保持原样。
+- **SQL 编辑器** — 基于 MyGo 的代码编辑器（`ui/editor`），带 SQL 语法高亮、行号、多光标、撤销重做、查找替换与软换行；`⌘⏎` 一次执行多条语句（选中文本时只执行选中部分），`⌘⇧⏎` 只运行光标所在的单条语句——由区分数据库方言的词法分析器切分，字符串、注释、带引号的标识符以及 PostgreSQL 美元引用体中的分号不会被误拆；破坏性语句同样会先确认。编辑器在输入时（或按 Ctrl+Space）提供基于 Schema 的自动补全：语句中引用表的列、`table.` 或 `alias.` 之后的列（支持省略 `AS` 的别名与带引号的标识符）、当前数据库的表和视图、常用 SQL 函数（以代码片段插入并把光标放在括号内）以及关键字，并随继续输入实时过滤。查询工具栏的 **格式化 / Format**、`⌥⇧F` 或命令面板可格式化选中内容或整个编辑器（关键字大写、顶层子句各占一行、JOIN/ON 与 AND/OR 缩进、CREATE TABLE 每列一行），作为一次可撤销编辑，字符串、带引号标识符、注释与美元引用体保持原样。
 - **SQL 文件工作流** — `⌘O` 打开 `.sql` 文件到新标签，`⌘S` 保存、`⌘⇧S` 另存为；未保存的标签显示 `•`，关闭时会确认是否放弃修改；支持把 `.sql` 文件拖进窗口直接打开，把 `.sqlite` / `.db` 文件拖进窗口会预填新建连接对话框；标签右键菜单可保存、复制全部 SQL 或关闭。
-- **查询结果** — 虚拟化表格展示大量行，数字列自动右对齐，`NULL` 斜体显示；多结果集可切换；失败语句显示数据库原始错误和出错 SQL；正在执行的查询可以取消。多条语句中后面的语句出错时，前面已经执行成功的结果集会保留为标签，并与一个 **Error / 错误** 标签并列（默认选中错误标签），不会丢失部分结果。
+- **查询结果** — 虚拟化表格展示大量行，数字列自动右对齐，`NULL` 斜体显示；多结果集可切换；失败语句显示数据库原始错误和出错 SQL；正在执行的查询可以取消。点击列头可在内存中对结果行排序（数字按数值、文本忽略大小写，升序时 `NULL` 在后、降序时在前），再次点击反向，重新运行或切换结果集后重置。多条语句中后面的语句出错时，前面已经执行成功的结果集会保留为标签，并与一个 **Error / 错误** 标签并列（默认选中错误标签），不会丢失部分结果。
 - **安全保护** — 对 `DROP`、`TRUNCATE` 以及没有 `WHERE` 的 `UPDATE`/`DELETE` 弹出确认对话框后再执行。
 - **查询历史** — 自动记录 SQL、连接、耗时、影响行数、成功/失败与错误信息（最多保留 200 条）；点击历史记录在新标签中打开，可复制或删除。
 - **复制与导出** — 表格支持单元格选择、`⌘C` 复制选中区域（TSV），右键复制单元格/整行，或 **Copy as INSERT / 复制为 INSERT** 把整行复制成按当前引擎字面量规则转义的 `INSERT INTO … VALUES (…);` 语句；查询结果可导出为 CSV 或 JSON（保留列顺序与数值/布尔/时间类型）；表数据工具栏的 **More** 菜单可把整张表（按当前筛选条件、按主键排序）导出为 CSV / JSON。
 - **SQL 导出 / 数据库转储** — 连接右键菜单或命令面板中的 **Export Database (SQL)… / 导出数据库 (SQL)…** 可将数据库/Schema 导出为包含结构与数据的 `.sql` 文件：依次写入 `CREATE TABLE`/`CREATE VIEW` 语句和分批的 `INSERT` 语句，流式写入磁盘，大表也不会占满内存；可选择要导出的库/Schema，以及包含结构、数据或两者。值按各引擎的字面量语法输出（MySQL 反斜杠转义、PostgreSQL 标准引号与 `\x` bytea、ClickHouse 转义、SQLite 十六进制 BLOB），并跳过生成列/计算列，保证可以重新导入。结构导出还包含独立索引与触发器（SQLite）、索引/触发器/函数/序列（PostgreSQL）以及触发器（MySQL/MariaDB）；导出对话框会显示当前正在写入的表和已导出行数，可随时取消。支持 SQLite、MySQL、MariaDB、TiDB、PostgreSQL、CockroachDB、SQL Server、Oracle 与 ClickHouse。
 - **CSV / Excel 导入** — 表数据工具栏 **More → Import CSV / Excel**（或命令面板）把 CSV、TSV 或 Excel 工作簿（`.xlsx` / `.xlsm`，读取第一个工作表）导入当前表：CSV 自动识别逗号、制表符、分号分隔；Excel 支持共享字符串、内联字符串、数字与布尔值，显示工作表名；支持是否有表头、空值作为 `NULL`；每一列都可以在对话框中重新映射到目标列（表头不同、没有表头或 Excel 列名不一致时也能导入），忽略无关列；导入在单个事务中执行，任意一行失败会整体回滚并指出出错行号。
 - **表数据浏览与编辑** — 分页读取表数据（每页 50–1000 行），支持 `WHERE` 条件筛选与点击列头排序；对带主键的表可双击单元格编辑、新增行、批量删除选中行（按主键在事务中执行）。无主键的表与视图自动只读。
+- **表管理** — 侧边栏表右键菜单提供 **重命名表…**、**清空表…** 与 **删除表… / 删除视图…**；结构视图提供 **添加列**、列右键 **重命名列… / 删除列…**，以及 **新建索引…**（单列、复合或唯一索引，名称可留空自动生成 `idx_<表>_<列>`）和每个非主键索引的删除按钮。破坏性操作都会先确认，每次变更后自动刷新结构、DDL 与已打开的表标签。针对 SQLite、MySQL、MariaDB、TiDB、PostgreSQL、CockroachDB、SQL Server（`sp_rename`）、Oracle 与 ClickHouse（`RENAME TABLE`）生成对应方言的 SQL。
 - **表设计器** — 命名空间右键菜单或命令面板中的 **新建表…** 通过列清单生成 `CREATE TABLE` 语句：列名、各引擎常用类型建议、主键、自增、NOT NULL 与默认表达式。复合主键生成表级约束；SQLite 生成 `INTEGER PRIMARY KEY AUTOINCREMENT`，PostgreSQL / CockroachDB 使用 identity 列，MySQL / TiDB 使用 InnoDB，SQL Server 使用 `IDENTITY(1,1)`，Oracle 使用 identity 列，ClickHouse 使用 `ENGINE = MergeTree ORDER BY (主键列)`。校验错误或服务端错误留在对话框中，创建成功后自动刷新结构。
 - **表结构视图** — 列类型、可空、默认值、主键与自增标记；索引名称、唯一性与定义；建表/视图 DDL（SQLite 来自 `sqlite_master`，MySQL 使用 `SHOW CREATE TABLE`，PostgreSQL 由元数据生成或使用 `pg_get_viewdef`），可一键复制。
 - **Redis 键浏览器** — 连接后按通配符模式（如 `user:*`）扫描键，列出类型徽标与 TTL，支持分页「加载更多」。点击键打开专属标签页：
@@ -148,6 +149,14 @@
 | --- | --- |
 | ![SQL Server 连接](docs/screenshots/sqlserver-connection.png) | ![新建表](docs/screenshots/new-table-dialog.png) |
 
+| 重命名表 | 添加列 |
+| --- | --- |
+| ![重命名表](docs/screenshots/tableop-rename.png) | ![添加列](docs/screenshots/tableop-add-column.png) |
+
+| 新建索引 | 结构视图操作 |
+| --- | --- |
+| ![新建索引](docs/screenshots/tableop-new-index.png) | ![结构视图](docs/screenshots/table-structure.png) |
+
 > 截图由测试通过 MyGo 的无头渲染器生成（1360×860，未启动窗口）。
 
 ## 与 DBX 的关系
@@ -258,6 +267,7 @@ go tool mygo build -platform linux/amd64,linux/arm64
 │   │   ├── oracle.go          Oracle owner/表/列/索引读取与 DDL 生成
 │   │   ├── cockroach.go       CockroachDB information_schema 读取、索引解析与 DDL
 │   │   ├── create.go          表设计器的 CREATE TABLE 生成与列类型建议
+│   │   ├── ddl.go             重命名/清空/删除表、添加/重命名/删除列与索引 DDL 生成
 │   │   ├── dump.go            流式 SQL 导出（表、视图、额外对象、分批 INSERT）、进度与取消
 │   │   ├── query.go           Execute、Value 显示格式化、多结果集
 │   │   ├── inspect.go         SQLite/MySQL/PostgreSQL/ClickHouse 结构读取、生成列与 DDL
@@ -276,7 +286,9 @@ go tool mygo build -platform linux/amd64,linux/arm64
 │       ├── app.go             状态、根视图、命令面板、状态栏、主区域
 │       ├── sidebar.go         连接列表与 SQL 数据库结构树
 │       ├── tabs.go            标签管理、查询标签与表数据标签
-│       ├── query.go           SQL 工具栏、编辑器、结果视图（含 Error 标签）、执行/当前语句与取消
+│       ├── query.go           SQL 工具栏、编辑器、结果视图（含 Error 标签、列头排序）、执行/当前语句与取消
+│       ├── completion.go      基于 Schema 的 SQL 自动补全（表、别名、列、函数、关键字）
+│       ├── tableops.go        表管理对话框与 DDL 执行（重命名、清空、删除、列与索引）
 │       ├── dump.go            导出数据库对话框与流式写文件
 │       ├── grid.go            虚拟化结果网格、选择、TSV 复制、右键菜单（含 Copy as INSERT）
 │       ├── tableview.go       数据工具栏、分页、结构视图、导出/导入菜单
@@ -326,7 +338,7 @@ GOOS=windows go build ./...
 - `internal/tunnel`：使用进程内 SSH 测试服务器与 TCP 回显服务验证 password认证、未加密/加密私钥认证、并发转发、关闭清理、目标不可达与各类错误路径。
 - `internal/xlsx`：`.xlsx` 解析单元测试（共享字符串、内联/富文本、布尔值、稀疏单元格与空行裁剪、工作表关系定位、损坏文件错误）。
 - `internal/store`：配置文件持久化、数据库/SSH 密码与私钥口令不落盘、钥匙串接口、历史裁剪、会话标签持久化、设置持久化、损坏文件备份。
-- `internal/app`：使用 MyGo `ui.Tester` 无头驱动真实视图，覆盖连接点击、结构树点击打开表、分页与筛选、列头排序、单元格编辑、新增/删除行、结构视图与 DDL、执行计划（且不实际执行语句）、历史、命令面板、`⌘⏎` 运行、`⌘C` 复制、右键菜单、破坏性语句确认、中英文切换、SQL 文件打开/保存/脏关闭确认、CSV 导入与列映射、Excel 导入与错误提示、设置对话框（主题即时切换、设置持久化、默认分页、关闭破坏性确认后的行为）、Redis 键浏览与各类型编辑、SQL 会话恢复、SSH 校验与错误路径、SSH 隧道实机连接（需 `MYDB_TEST_REDIS`）、Redis 命令控制台（需 `MYDB_TEST_REDIS`）、MongoDB 校验、会话恢复与文档浏览器实机流程（需 `MYDB_TEST_MONGO`）、ClickHouse 连接校验与浏览器界面（需 `MYDB_TEST_CLICKHOUSE`）、运行光标所在语句、复制为 INSERT、SQL 导出对话框/进度/取消及导出文件恢复、多语句部分结果与 Error 标签、更新流程（发现新版本、已是最新、错误与重试、下载进度、安装失败、不可自动安装的版本、重启、自动检查状态栏提示、跳过版本、预发布开关、24 小时节流、持久化关闭、Markdown 说明、只读 GitHub 回退与语义化版本比较）、SQL 格式化（工具栏/快捷键/选区/撤销）、表设计器、SSH 主机密钥校验/TOFU/指纹不匹配与 `ssh-agent`、以及 Redis 键重命名与 Stream 编辑、MongoDB 聚合与索引管理实机流程（需 `MYDB_TEST_REDIS` / `MYDB_TEST_MONGO`）、以及 SQL Server / Oracle / CockroachDB / TiDB 连接参数校验与浏览器界面实机流程（分别需 `MYDB_TEST_SQLSERVER`、`MYDB_TEST_ORACLE`、`MYDB_TEST_COCKROACH`、`MYDB_TEST_TIDB`）。
+- `internal/app`：使用 MyGo `ui.Tester` 无头驱动真实视图，覆盖连接点击、结构树点击打开表、分页与筛选、列头排序、单元格编辑、新增/删除行、结构视图与 DDL、执行计划（且不实际执行语句）、历史、命令面板、`⌘⏎` 运行、`⌘C` 复制、右键菜单、破坏性语句确认、中英文切换、SQL 文件打开/保存/脏关闭确认、CSV 导入与列映射、Excel 导入与错误提示、设置对话框（主题即时切换、设置持久化、默认分页、关闭破坏性确认后的行为）、Redis 键浏览与各类型编辑、SQL 会话恢复、SSH 校验与错误路径、SSH 隧道实机连接（需 `MYDB_TEST_REDIS`）、Redis 命令控制台（需 `MYDB_TEST_REDIS`）、MongoDB 校验、会话恢复与文档浏览器实机流程（需 `MYDB_TEST_MONGO`）、ClickHouse 连接校验与浏览器界面（需 `MYDB_TEST_CLICKHOUSE`）、运行光标所在语句、复制为 INSERT、SQL 导出对话框/进度/取消及导出文件恢复、多语句部分结果与 Error 标签、更新流程（发现新版本、已是最新、错误与重试、下载进度、安装失败、不可自动安装的版本、重启、自动检查状态栏提示、跳过版本、预发布开关、24 小时节流、持久化关闭、Markdown 说明、只读 GitHub 回退与语义化版本比较）、SQL 格式化（工具栏/快捷键/选区/撤销）、基于 Schema 的 SQL 自动补全（别名、带引号标识符、命名空间、代码片段、弹窗渲染）、表管理（重命名、清空、删除表/视图、添加/重命名/删除列、创建/删除索引及名称自动生成与确认）、查询结果列头排序、表设计器、SSH 主机密钥校验/TOFU/指纹不匹配与 `ssh-agent`、以及 Redis 键重命名与 Stream 编辑、MongoDB 聚合与索引管理实机流程（需 `MYDB_TEST_REDIS` / `MYDB_TEST_MONGO`）、以及 SQL Server / Oracle / CockroachDB / TiDB 连接参数校验与浏览器界面实机流程（分别需 `MYDB_TEST_SQLSERVER`、`MYDB_TEST_ORACLE`、`MYDB_TEST_COCKROACH`、`MYDB_TEST_TIDB`）。
 
 ### 实机集成测试（可选）
 
@@ -377,7 +389,7 @@ go test -p 1 ./internal/app/ -count=1
 - **Oracle**：仅支持 `go-ora` 的服务名连接（暂不支持 TNS 别名、wallet 与 SYSDBA 模式）；标识符沿用 Oracle 系统目录的大写名称；导出包含表、视图、索引与数据（不含 PL/SQL、触发器、序列与授权）；执行计划依赖 `PLAN_TABLE` 与 `DBMS_XPLAN` 权限。
 - **CockroachDB / TiDB**：CockroachDB 导出不包含触发器、函数、序列与属主信息；TiDB 复用 MySQL 结构读取，MySQL 特有但 TiDB 未实现的功能不适用；TiDB 的 `METRICS_SCHEMA` 等系统库会被隐藏。
 - ClickHouse 的表数据浏览器为只读：不能编辑单元格、新增行，CSV/Excel 导入也不可用（仍可复制为 INSERT），增删改请使用 SQL 编辑器；ClickHouse 连接不接受额外 URI 参数。
-- 表设计器只支持新建表；修改/删除已有列、重命名表以及通过对话框管理索引尚未支持（请使用 SQL）。SQL 格式化是面向常见语句的排版工具，不是完整方言格式化器，也不会重排依附子句的注释。
+- 表管理覆盖新建表、重命名/清空/删除表、添加/重命名/删除列以及普通列索引的创建/删除；修改列类型/可空性/默认值、主键、调整列顺序、表达式/部分索引与外键编辑仍需使用 SQL。TiDB 不支持重命名列，ClickHouse 的数据跳过索引不通过该对话框管理。SQL 格式化是面向常见语句的排版工具，不是完整方言格式化器，也不会重排依附子句的注释。
 - SQL 导出包含表、视图、数据，以及独立索引与触发器（SQLite）、索引/函数/触发器/无归属序列（PostgreSQL）和触发器（MySQL/MariaDB）；不包含 MySQL/MariaDB 存储过程与事件、PostgreSQL 过程与聚合函数/归属序列、属主/授权、注释与跨库引用。导出为流式读取，没有跨表一致性快照，导出期间的并发写入不会被隔离。
 - MongoDB 浏览器面向日常文档浏览与 CRUD，以及原始聚合管道和单字段/复合索引增删：表格只展开顶层字段（嵌套值以扩展 JSON 显示），文档在整份 JSON 编辑器中修改，管道以 JSON 文本编辑；暂不支持可视化管道构建器、原始 mongosh 控制台、GridFS、分片/副本集拓扑管理。
 - 执行计划以表格展示数据库原始结果（`EXPLAIN QUERY PLAN` 或 `EXPLAIN`、SQL Server `SHOWPLAN_XML`、Oracle `DBMS_XPLAN` 文本）；暂不支持 `EXPLAIN ANALYZE` 或可视化计划树/字段血缘。
@@ -385,7 +397,7 @@ go test -p 1 ./internal/app/ -count=1
 - SSH 隧道支持密码、OpenSSH 私钥、ssh-agent 以及基于 TOFU 的主机密钥校验；暂不支持 ProxyJump/多级跳板、界面中的严格主机密钥策略、ssh-agent 转发与数据库客户端证书。
 - 会话恢复不保存查询结果、Redis 命令输出、表筛选/排序条件与页码（表数据与 MongoDB 文档从第一页、默认 `_id` 排序重新加载）。
 - 原地自动更新需要能够写入安装目录的签名发布版本（`mygo.Updater.Enabled()`）：开发版本与包管理器安装的版本（`/opt`、AppImage）只能回退到只读的版本检查，无法自动更新；只有设置中开启预发布后才会收到预发布更新；下载不支持取消，跳过版本只对自动检查生效。
-- 尚未实现数据对比、ER 图、执行计划可视化等高级功能，也还没有 SQL 导出导入或修改已有表的对话框。
+- 尚未实现数据对比、ER 图、执行计划可视化等高级功能，也还没有 SQL 导出导入；查询结果排序只在已加载的结果行上于内存中进行（分页表数据排序由数据库执行）。
 - Excel 导入只读取第一个工作表，公式单元格取缓存值（没有缓存值时为空），合并单元格、样式和 Excel 日期序列号按原始值读取；完整日期格式化、`.xls` 旧格式与多工作表选择尚未支持。
 - 设置面板暂不包含编辑器字号/缩放、快捷键自定义等选项。
 - 筛选框接受原始 SQL `WHERE` 条件（不支持可视化条件构建器）。

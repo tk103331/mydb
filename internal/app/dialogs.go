@@ -506,6 +506,9 @@ func (a *App) deleteConn(id string) {
 	if a.designer != nil && a.designer.connID == id {
 		a.designer = nil
 	}
+	if a.tableOp != nil && a.tableOp.connID == id {
+		a.tableOp = nil
+	}
 	if a.mongoIndex != nil && a.mongoIndex.connID == id {
 		a.mongoIndex = nil
 	}
@@ -1499,6 +1502,9 @@ func (a *App) dialogs(c *ui.Context) {
 	}
 	if a.designer != nil {
 		a.newTableDialog(c)
+	}
+	if a.tableOp != nil {
+		a.tableOpDialog(c)
 	}
 	if a.historyOpen {
 		a.historyDialog(c)

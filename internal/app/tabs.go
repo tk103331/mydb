@@ -144,10 +144,11 @@ func (a *App) activateTab(id string) {
 	a.persistSession()
 }
 
-func (a *App) newSQLEditor(text string) *editor.State {
+func (a *App) newSQLEditor(text, connID string) *editor.State {
 	buf := editor.NewBuffer(text)
 	buf.SetLanguage(editor.LanguageFor("query.sql"))
-	st := &editor.State{
+	var st *editor.State
+	st = &editor.State{
 		Buffer: buf,
 		Label:  "SQL",
 		Bindings: []editor.Binding{
@@ -157,6 +158,16 @@ func (a *App) newSQLEditor(text string) *editor.State {
 			{Mods: ui.Cmd, Key: ui.KeyEnter, Command: editor.NoCommand},
 			{Mods: ui.Cmd | ui.Shift, Key: ui.KeyEnter, Command: editor.NoCommand},
 		},
+	}
+	st.OnCompletion = func(r editor.CompletionRequest) {
+		text := st.Buffer.String()
+		if r.Offset < 0 || r.Offset > len(text) {
+			return
+		}
+		items := a.sqlCompletions(connID, text, r.Offset, r.Prefix)
+		if len(items) > 0 {
+			st.ShowCompletions(r.Offset-len(r.Prefix), items)
+		}
 	}
 	return st
 }
@@ -181,7 +192,7 @@ func (a *App) newQueryTab(connID string) *Tab {
 		Title: a.Tf("query_tab_title", a.querySeq),
 		Query: &QueryTab{
 			connID:    connID,
-			ed:        a.newSQLEditor(""),
+			ed:        a.newSQLEditor("", connID),
 			resultIdx: -1,
 		},
 	}
@@ -252,6 +263,9 @@ func (a *App) closeTab(id string) {
 	}
 	if a.mongoIndex != nil && a.mongoIndex.tabID == id {
 		a.mongoIndex = nil
+	}
+	if a.tableOp != nil && a.tableOp.tabID == id {
+		a.tableOp = nil
 	}
 	a.tabs = append(a.tabs[:idx], a.tabs[idx+1:]...)
 	if a.activeTab == id {

@@ -1,6 +1,7 @@
 package sqlutil
 
 import (
+	"sort"
 	"strings"
 )
 
@@ -459,5 +460,16 @@ func lexForFormat(script string, d Dialect) []fmtToken {
 			i++
 		}
 	}
+	return out
+}
+
+// Keywords returns the SQL keywords the formatter knows, sorted, for editors
+// that offer keyword completions.
+func Keywords() []string {
+	out := make([]string, 0, len(sqlKeywords))
+	for k := range sqlKeywords {
+		out = append(out, k)
+	}
+	sort.Strings(out)
 	return out
 }

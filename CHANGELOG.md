@@ -4,6 +4,30 @@ All notable changes to MyDB are documented in this file. The section of the
 current version is included in the release notes of updates built with
 `go tool mygo build`.
 
+## 0.4.0
+
+### Core editor and data grid
+
+- **Schema-aware SQL completion**: as you type (or with Ctrl+Space) the editor
+  suggests columns of tables referenced in the statement, columns after
+  `table.` / `alias.` (including aliases without `AS` and quoted identifiers),
+  tables and views from the connected database, common SQL functions (with a
+  snippet that places the caret inside the parentheses) and keywords for the
+  dialect. The completion popup filters as you type.
+- **Query result sorting**: click any column header in a query result grid to
+  sort the rows in memory (numeric values numerically, text
+  case-insensitively, NULLs last ascending and first descending). Clicking
+  again reverses the order; running the query or switching result sets resets
+  the sort.
+- **Table management**: **Rename Table…**, **Truncate Table…** and **Drop
+  Table… / Drop View…** in the sidebar context menu, plus **Add Column**,
+  **Rename Column…**, **Drop Column…**, **New Index…** and drop index in the
+  structure view with confirmation dialogs. Supported on SQLite, MySQL,
+  MariaDB, TiDB, PostgreSQL, CockroachDB, SQL Server, Oracle and ClickHouse
+  with engine-specific DDL (`sp_rename`, `RENAME TABLE`, identity/quoting
+  rules, auto-generated index names). Open tabs and the schema refresh after
+  every change and destructive actions ask first.
+
 ## 0.3.0
 
 ### New database engines

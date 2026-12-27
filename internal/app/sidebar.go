@@ -380,6 +380,23 @@ func (a *App) schemaOutline(c *ui.Context, conn *Conn, roots []string, children 
 				q := "SELECT * FROM " + databaseKindOf(conn.cfg).QuoteQualified(ns, name) + " LIMIT 100;"
 				a.newQueryTabWithSQL(conn.cfg.ID, q)
 			}
+			if supportsTableOps(conn) {
+				if !isView {
+					if m.Item(a.T("tableop_rename_table") + "…").Chosen() {
+						a.openRenameTable(conn, ns, name)
+					}
+					if m.Item(a.T("tableop_truncate")).Chosen() {
+						a.askTruncateTable(conn, ns, name)
+					}
+				}
+				if isView {
+					if m.Item(a.T("tableop_drop_view") + "…").Chosen() {
+						a.askDropTable(conn, ns, name, true)
+					}
+				} else if m.Item(a.T("tableop_drop_table") + "…").Chosen() {
+					a.askDropTable(conn, ns, name, false)
+				}
+			}
 			m.Separator()
 			if m.Item(a.T("copy_name")).Chosen() {
 				c.WriteClipboard(name)

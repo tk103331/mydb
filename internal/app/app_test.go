@@ -78,7 +78,7 @@ func newTestApp(t *testing.T, withSeed bool) (*App, string) {
 	a, err := New(Options{
 		Dir:     dir,
 		Secrets: secrets,
-		Version: "0.3.0",
+		Version: "0.4.0",
 		Async:   func(f func()) { f() },
 		Post:    func(f func()) { f() },
 	})

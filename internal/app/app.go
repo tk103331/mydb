@@ -138,6 +138,7 @@ type App struct {
 	mongoIndex   *MongoIndexDialog
 	dumpDlg      *DumpDialog
 	designer     *TableDesigner
+	tableOp      *TableOp
 	confirm      *Confirm
 	historyOpen  bool
 	historyList  ui.ListState
@@ -180,7 +181,7 @@ func New(opts Options) (*App, error) {
 	}
 	version := opts.Version
 	if version == "" {
-		version = "0.3.0"
+		version = "0.4.0"
 	}
 	a := &App{
 		store:           st,
@@ -857,7 +858,7 @@ func (a *App) view(c *ui.Context) {
 }
 
 func (a *App) overlayClosed() bool {
-	return a.connDlg == nil && a.cellEdit == nil && a.rowAdd == nil && a.importDlg == nil && a.redisOp == nil && a.mongoDoc == nil && a.mongoIndex == nil && a.dumpDlg == nil && a.designer == nil && !a.updateOpen && a.confirm == nil && !a.historyOpen && !a.settingsOpen && !a.palette.Open
+	return a.connDlg == nil && a.cellEdit == nil && a.rowAdd == nil && a.importDlg == nil && a.redisOp == nil && a.mongoDoc == nil && a.mongoIndex == nil && a.dumpDlg == nil && a.designer == nil && a.tableOp == nil && !a.updateOpen && a.confirm == nil && !a.historyOpen && !a.settingsOpen && !a.palette.Open
 }
 
 func (a *App) statusBar(c *ui.Context) {

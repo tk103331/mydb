@@ -300,20 +300,31 @@ func (a *App) structureView(c *ui.Context, tab *Tab, conn *Conn, meta *database.
 		a.loadDDL(tab)
 	}
 
-	sectionTitle := func(ic *ui.SVG, title, metaText string) {
+	sectionTitleExtra := func(ic *ui.SVG, title, metaText string, extra func()) {
 		ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, ic).Size(15, 15).TextColor(t.TextMuted)
 			ui.Text(c, title).FontSize(14).FontWeight(650)
 			if metaText != "" {
 				ui.Text(c, metaText).FontSize(12).TextColor(t.TextMuted)
 			}
+			if extra != nil {
+				ui.Spacer(c)
+				extra()
+			}
 		})
 	}
+	sectionTitle := func(ic *ui.SVG, title, metaText string) {
+		sectionTitleExtra(ic, title, metaText, nil)
+	}
+	canOps := supportsTableOps(conn)
+	canIndex := canOps && databaseKindOf(conn.cfg) != database.ClickHouse
 
 	ui.Scroll(c).Grow(1).FillWidth().Padding(18, 20, 28, 20).Gap(20).Children(func() {
 		// Columns.
 		ui.Column(c).Gap(8).Children(func() {
-			sectionTitle(icColumns, a.T("columns"), a.Tf("columns_count", len(meta.Columns)))
+			sectionTitleExtra(icColumns, a.T("columns"), a.Tf("columns_count", len(meta.Columns)), func() {
+				a.smallButton(c, icPlus, a.T("tableop_add_column"), false, !canOps, func() { a.openAddColumn(tab) })
+			})
 			card := ui.Column(c).Radius(9).Background(t.Surface).Border(1, t.Border).Clip()
 			card.Children(func() {
 				head := ui.Row(c).Padding(7, 12).Gap(8).Background(t.SurfacePressed).AlignItems(ui.Center)
@@ -326,6 +337,15 @@ func (a *App) structureView(c *ui.Context, tab *Tab, conn *Conn, meta *database.
 				})
 				for _, col := range meta.Columns {
 					row := ui.Row(c).Padding(7, 12).Gap(8).AlignItems(ui.Center).BorderWidth(1, 0, 0, 0).BorderColor(t.Border)
+					colName := col.Name
+					row.ContextMenu(func(m *ui.Menu) {
+						if m.Item(a.T("tableop_rename_column") + "…").Disabled(!canOps).Chosen() {
+							a.openRenameColumn(tab, colName)
+						}
+						if m.Item(a.T("tableop_drop_column") + "…").Disabled(!canOps).Chosen() {
+							a.askDropColumn(tab, colName)
+						}
+					})
 					row.Children(func() {
 						ui.Text(c, col.Name).FontSize(12.5).FontWeight(500).SingleLine().Width(180).Shrink(0).Tooltip(col.Name)
 						typ := col.Type
@@ -366,7 +386,9 @@ func (a *App) structureView(c *ui.Context, tab *Tab, conn *Conn, meta *database.
 
 		// Indexes.
 		ui.Column(c).Gap(8).Children(func() {
-			sectionTitle(icKey, a.T("indexes"), a.Tf("columns_count", len(meta.Indexes)))
+			sectionTitleExtra(icKey, a.T("indexes"), a.Tf("columns_count", len(meta.Indexes)), func() {
+				a.smallButton(c, icPlus, a.T("tableop_new_index"), false, !canIndex, func() { a.openNewIndex(tab) })
+			})
 			if len(meta.Indexes) == 0 {
 				ui.Text(c, a.T("no_indexes")).FontSize(12.5).TextColor(t.TextMuted)
 				return
@@ -399,6 +421,11 @@ func (a *App) structureView(c *ui.Context, tab *Tab, conn *Conn, meta *database.
 							def = "(" + strings.Join(idx.Columns, ", ") + ")"
 						}
 						ui.Text(c, def).Font("monospace").FontSize(11.5).TextColor(t.TextMuted).SingleLine().Grow(1).Tooltip(def)
+						if canIndex && !idx.Primary {
+							idxName := idx.Name
+							del := a.iconButton(c, icTrash, a.T("tableop_drop_index"), func() { a.askDropIndex(tab, idxName) })
+							del.Disabled(false)
+						}
 					})
 				}
 			})

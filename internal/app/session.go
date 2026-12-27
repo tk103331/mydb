@@ -204,7 +204,7 @@ func (a *App) restoreQueryTab(ts store.TabState, n int) *Tab {
 		}
 	}
 	buf.SetLanguage(editor.LanguageFor("query.sql"))
-	st := a.newSQLEditor("")
+	st := a.newSQLEditor("", connID)
 	st.Buffer = buf
 	return &Tab{
 		ID: a.nextTabID(), Kind: tabQuery, Title: title,

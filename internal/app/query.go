@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"fmt"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -237,6 +239,7 @@ func (a *App) queryResults(c *ui.Context, tab *Tab) {
 				before := idx
 				ui.Segmented(c, &idx, labels...)
 				if idx != before && idx >= 0 && idx < tabs {
+					q.grid.sort = ui.SortOrder{}
 					if idx == len(rowsets) {
 						q.resultIdx = -2
 					} else {
@@ -290,7 +293,13 @@ func (a *App) queryResults(c *ui.Context, tab *Tab) {
 			q.grid.prepare(&database.ResultSet{Columns: cur.Columns, Rows: cur.Rows}, 1)
 			q.gridFor = &results[q.resultIdx]
 		}
-		a.gridView(c, &q.grid, gridOpts{emptyText: a.T("no_rows")}).Grow(1)
+		a.gridView(c, &q.grid, gridOpts{
+			emptyText: a.T("no_rows"),
+			sortable:  true,
+			onSort: func(so ui.SortOrder) {
+				a.sortQueryResults(q, so)
+			},
+		}).Grow(1)
 	})
 }
 
@@ -572,6 +581,7 @@ func (a *App) explainQuery(tab *Tab) {
 			q2.explainPlan = res.Err == nil
 			q2.grid.prepare(nil, 0)
 			q2.gridFor = nil
+			q2.grid.sort = ui.SortOrder{}
 			rowsets := res.Rowsets()
 			if len(rowsets) > 0 {
 				q2.resultIdx = rowsets[len(rowsets)-1]
@@ -642,6 +652,7 @@ func (a *App) executeQuery(tab *Tab, script string) {
 			q2.explainPlan = false
 			q2.grid.prepare(nil, 0)
 			q2.gridFor = nil
+			q2.grid.sort = ui.SortOrder{}
 			rowsets := res.Rowsets()
 			switch {
 			case res.Err != nil && len(rowsets) > 0:
@@ -675,6 +686,68 @@ func (a *App) executeQuery(tab *Tab, script string) {
 			a.invalidate()
 		})
 	})
+}
+
+// sortQueryResults sorts the displayed result set of a query tab in memory
+// by the clicked column (numerically when both cells parse as numbers, with
+// NULLs last ascending and first descending).
+func (a *App) sortQueryResults(q *QueryTab, so ui.SortOrder) {
+	if q == nil || q.exec == nil {
+		return
+	}
+	idx, ok := q.grid.colByID[so.Column]
+	if !ok {
+		return
+	}
+	if q.resultIdx < 0 || q.resultIdx >= len(q.exec.Results) {
+		return
+	}
+	res := &q.exec.Results[q.resultIdx]
+	if idx < 0 || idx >= len(res.Columns) {
+		return
+	}
+	sort.SliceStable(res.Rows, func(i, j int) bool {
+		c := compareResultValues(res.Rows[i][idx], res.Rows[j][idx])
+		if so.Descending {
+			return c > 0
+		}
+		return c < 0
+	})
+	q.grid.prepare(&database.ResultSet{Columns: res.Columns, Rows: res.Rows}, q.grid.first)
+	a.invalidate()
+}
+
+// compareResultValues orders two cells: numbers numerically, everything
+// else case-insensitively as text, with NULL after non-NULL values.
+func compareResultValues(a, b database.Value) int {
+	if a.Null && b.Null {
+		return 0
+	}
+	if a.Null {
+		return 1
+	}
+	if b.Null {
+		return -1
+	}
+	af, aerr := strconv.ParseFloat(strings.TrimSpace(a.Text), 64)
+	bf, berr := strconv.ParseFloat(strings.TrimSpace(b.Text), 64)
+	if aerr == nil && berr == nil {
+		switch {
+		case af < bf:
+			return -1
+		case af > bf:
+			return 1
+		}
+		return 0
+	}
+	al, bl := strings.ToLower(a.Text), strings.ToLower(b.Text)
+	switch {
+	case al < bl:
+		return -1
+	case al > bl:
+		return 1
+	}
+	return strings.Compare(a.Text, b.Text)
 }
 
 func historyRowCount(res *database.ExecResult) int64 {
