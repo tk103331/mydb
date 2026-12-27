@@ -372,6 +372,8 @@ go test -p 1 -count=1 ./...
 > 实机测试会清空所连接 Redis URL 中指定的数据库（示例为 DB 9），请只指向专用测试实例。`-p 1` 让不同包的测试依次使用同一个 Redis 库，避免互相清空数据。
 >
 > 上述实机测试已在 PostgreSQL 16、MySQL 8.4、MariaDB 11、ClickHouse 24.8、SQL Server 2022、Oracle Database 23ai Free、CockroachDB（latest）、TiDB 8.5、MongoDB 7.0 与 Redis 7.4 容器实例上运行过（含新引擎的元数据读取、分页、编辑、执行计划、导出与浏览器界面测试）。`.github/workflows/live.yml` 会每周及手动运行同一套十种服务端容器的实机测试。
+>
+> 本地一键端到端验证可运行 `scripts/e2e-local.sh`：自动启动并等待全部十种数据库容器，执行 gofmt/vet/版本一致性检查与带全部实机环境变量的完整测试套件，结束后清理容器（`--shots` 同时重新生成截图；`MYDB_E2E_KEEP=1` 可保留容器）。
 
 生成文档截图：
 

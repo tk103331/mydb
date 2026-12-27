@@ -372,6 +372,8 @@ go test -p 1 -count=1 ./...
 > Live tests flush the Redis database named in the URL (DB 9 here), so point them only at dedicated test instances. `-p 1` runs packages one after another so both packages' Redis tests can reuse that database without clearing each other's keys.
 >
 > The live suites have been run against PostgreSQL 16, MySQL 8.4, MariaDB 11, ClickHouse 24.8, SQL Server 2022, Oracle Database 23ai Free, CockroachDB (latest), TiDB 8.5, MongoDB 7.0 and Redis 7.4 containers, including the new-engine inspection, paging, edits, execution plans, dumps and browser UI tests; all passed. The scheduled `live.yml` workflow runs the same suites against all ten server containers.
+>
+> For a one-command local end-to-end run, `scripts/e2e-local.sh` starts all ten containers, waits for them, runs gofmt/vet/version checks and the full test suite with every live environment variable set, then removes the containers (`--shots` also regenerates screenshots; `MYDB_E2E_KEEP=1` keeps them).
 
 Regenerate the documentation screenshots:
 
