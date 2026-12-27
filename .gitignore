@@ -1,0 +1,18 @@
+# Builds
+/build/
+/dist/
+/.mygo/
+/mydb
+
+# Editor and OS
+.DS_Store
+*.swp
+*.swo
+
+# Local data
+mygo-update.key
+update-keys/
+*.db
+*.sqlite
+*.sqlite3
+secrets.json

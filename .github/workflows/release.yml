@@ -1,0 +1,109 @@
+name: Release
+
+# Push a tag such as v0.2.0 after bumping "version" in mygo.json. The workflow
+# checks that the tag matches the configuration, creates a draft release, builds
+# every platform, and publishes the release once all builds have uploaded.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write # create the release, upload assets, publish it
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  draft-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check that the tag matches mygo.json
+        run: |
+          want="v$(jq -r .version mygo.json)"
+          if [ "$GITHUB_REF_NAME" != "$want" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match mygo.json version $want. Bump the version, commit, and push the matching tag."
+            exit 1
+          fi
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --draft --verify-tag --title "MyDB $GITHUB_REF_NAME" --generate-notes
+          fi
+
+  build:
+    needs: draft-release
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS, os: macos-latest, platform: "darwin/arm64,darwin/amd64" }
+          - { name: Windows, os: ubuntu-latest, platform: "windows/amd64,windows/arm64" }
+          - { name: Linux, os: ubuntu-latest, platform: "linux/amd64,linux/arm64" }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Install NSIS for the Windows installers
+        if: matrix.name == 'Windows'
+        run: sudo apt-get update && sudo apt-get install -y nsis
+      - name: Point the update feed at this repository
+        run: |
+          jq --arg repo "$GITHUB_REPOSITORY" '.updates.github = $repo' mygo.json > mygo.json.tmp
+          mv mygo.json.tmp mygo.json
+      - name: Build packages and updates
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+        run: |
+          if [ -n "$MYGO_UPDATER_PRIVATE_KEY" ]; then
+            # Signed update archives, deltas and manifests upload to the draft
+            # release, so installed apps can update themselves in place.
+            go tool mygo build -platform "${{ matrix.platform }}" -upload
+          else
+            # Without the signing key, still publish the installers so the
+            # release is usable; automatic in-app updates stay off.
+            echo "::warning::MYGO_UPDATER_PRIVATE_KEY is not set; publishing installers without auto-update manifests."
+            go tool mygo build -platform "${{ matrix.platform }}"
+            files=()
+            while IFS= read -r -d '' f; do files+=("$f"); done < <(
+              find build -maxdepth 2 -type f \( \
+                -name '*.dmg' -o -name '*-setup-*.exe' -o -name '*.deb' -o -name '*.rpm' \
+                -o -name '*.tar.gz' -o -name 'update-*.json' -o -name 'install.sh' \
+                -o -name 'install.ps1' -o -name 'SHA256SUMS' \
+              \) -print0
+            )
+            if [ ${#files[@]} -eq 0 ]; then
+              echo "::error::No packages were produced under build/"
+              find build -maxdepth 3 -type f | sort || true
+              exit 1
+            fi
+            gh release upload "$GITHUB_REF_NAME" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          fi
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            # Prerelease tags such as v0.3.0-beta.1 do not become "latest".
+            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
+          else
+            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          fi
+          {
+            echo "### MyDB $GITHUB_REF_NAME"
+            echo
+            echo "Published [${GITHUB_REF_NAME}](https://github.com/${GITHUB_REPOSITORY}/releases/tag/${GITHUB_REF_NAME})."
+          } >> "$GITHUB_STEP_SUMMARY"

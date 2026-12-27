@@ -1,0 +1,366 @@
+# MyDB
+
+[中文](README.zh-CN.md) · [MIT License](LICENSE)
+
+A lightweight cross-platform database client built with [MyGo](https://github.com/egoist/mygo)'s native UI, inspired by the product shape and interaction design of [DBX](https://github.com/t8y2/dbx). It is a single pure-Go binary with no cgo and no WebView: the interface is drawn by MyGo directly on the GPU.
+
+Supports **SQLite, MySQL, MariaDB, PostgreSQL, ClickHouse, MongoDB and Redis**, with optional **SSH tunnels** for MySQL, MariaDB, PostgreSQL, ClickHouse, MongoDB and Redis connections.
+
+![Query and results](docs/screenshots/query-results.png)
+
+## Features
+
+- **Seven database engines** — SQLite, MySQL, MariaDB, PostgreSQL, ClickHouse, MongoDB and Redis. MariaDB shares the MySQL protocol and metadata queries; MongoDB has a dedicated document browser (below); ClickHouse connects over its native protocol and has a dedicated schema browser that lists databases, tables, views and primary-key columns. Create, edit, duplicate and delete connections; test a connection and see the server version before saving. SQLite can open an existing file or create a new one from a path.
+- **SSH tunnels** — Enable a tunnel for MySQL, MariaDB, PostgreSQL, ClickHouse, MongoDB or Redis in the connection dialog: enter the jump host, port and user with a password, pick a private key file (including encrypted OpenSSH keys with a passphrase), or use keys loaded in `ssh-agent` (`SSH_AUTH_SOCK`). Host keys are verified against `~/.ssh/known_hosts` and a per-app known-hosts file: a new host's key is pinned on first use and a changed key is rejected as a possible man-in-the-middle attack. Database traffic is forwarded through SSH to a local 127.0.0.1 listener and the tunnel closes with the session; **Test Connection** also runs through the tunnel. SSH passwords and key passphrases are kept in the system credential store beside the database password.
+- **Secure credentials** — Connections, query history and layout live in `mydb.json`; passwords never do. They are kept in the system credential store through `mygo.Secrets` (macOS Keychain, Windows Credential Manager, Linux Secret Service), falling back to a `0600` `secrets.json` where no keychain is available.
+- **Schema browser** — Namespaces (databases/schemas), tables, views, columns, primary keys and indexes load in the background. Filter by name, refresh, and use the context menu to open data, query in a new tab or copy a name.
+- **SQL editor** — MyGo's code editor (`ui/editor`) with SQL highlighting, line numbers, multiple carets, undo/redo, find & replace and soft wrap. `⌘⏎` runs several statements at once (or only the selection when text is selected); `⌘⇧⏎` runs just the statement under the caret, using a dialect-aware lexer so semicolons inside strings, comments, quoted identifiers and PostgreSQL dollar-quoted bodies do not split it. Destructive statements still ask for confirmation when run this way. `Format` in the query toolbar, `⌥⇧F` or the command palette pretty-prints the selection or the whole editor (keywords uppercased, top-level clauses on their own lines, JOIN/ON and AND/OR indented, CREATE TABLE columns one per line) as a single undoable edit, leaving strings, quoted identifiers, comments and dollar-quoted bodies verbatim.
+- **SQL file workflow** — `⌘O` opens a `.sql` file in a new tab, `⌘S` saves and `⌘⇧S` saves as; unsaved tabs show `•` and ask before closing. Drop `.sql` files on the window to open them, or drop `.sqlite`/`.db` files to prefill the new-connection dialog. Tab context menus save, copy all SQL or close.
+- **Query results** — A virtualized grid for large result sets, right-aligned numeric columns, italic `NULL`s, switchable result sets for multi-statement scripts, raw database errors with the failing SQL, and a Cancel button for running queries. When a later statement of a multi-statement script fails, the result sets that already ran stay available as tabs next to an **Error** tab (selected first), so partial results are never thrown away.
+- **Safety guard** — `DROP`, `TRUNCATE` and `UPDATE`/`DELETE` without a `WHERE` clause ask for confirmation before running.
+- **Query history** — SQL, connection, duration, affected rows and errors are saved (last 200 entries). Click an entry to open it in a new tab; copy or delete entries from the context menu.
+- **Copy and export** — Select cells and press `⌘C` to copy the block as TSV; right-click to copy a cell or a whole row, or **Copy as INSERT** to copy the row as a single `INSERT INTO … VALUES (…);` statement quoted for the current engine. Result sets export to CSV or JSON, preserving column order and numeric/boolean/time types. A table's **More** menu exports the whole table, following the active filter and ordered by primary key, as CSV or JSON.
+- **SQL dump / export database** — **Export Database (SQL)…** (connection context menu or command palette) writes a schema-and-data `.sql` dump of a database/schema: `CREATE TABLE`/`CREATE VIEW` statements followed by batched `INSERT`s, streamed to disk so large tables do not fill memory. Choose a namespace and whether to include schema, data or both. Values are rendered with engine-specific literal syntax (MySQL backslash escapes, PostgreSQL standard-conforming quoting with `\x` bytea, ClickHouse escapes, SQLite hex blobs) and generated/computed columns are skipped so the dump restores cleanly. Schema dumps also include standalone indexes and triggers (SQLite), indexes, triggers, functions and sequences (PostgreSQL) and triggers (MySQL/MariaDB); the dialog shows which table is being written and how many rows have been exported, and Cancel stops the export. Works for SQLite, MySQL, MariaDB, PostgreSQL and ClickHouse.
+- **CSV / Excel import** — The table **More → Import CSV / Excel** menu (or the command palette) imports a CSV, TSV or Excel workbook (`.xlsx` / `.xlsm`, first worksheet) into the active table: CSV delimiters (comma, tab, semicolon) are detected automatically; Excel shared strings, inline/rich strings, numbers and booleans are read and the sheet name is shown; you can choose whether the first row is a header and whether empty values become `NULL`, remap every source column to any table column (so mismatched headers, headerless files and Excel exports work too) and ignore extra columns. Import runs in one transaction: any failing row rolls the whole batch back and the error names the row.
+- **Table data and editing** — Paged reads (50–1000 rows per page) with a raw `WHERE` filter and header-click sorting. Tables with a primary key support inline cell editing, adding rows, and deleting selected rows in a transaction keyed by the primary key. Tables without a primary key and views are read-only.
+- **Table designer** — **New Table…** in a namespace's context menu or the command palette builds a `CREATE TABLE` statement from a column list: name, engine-specific type suggestions, primary key, auto-increment, NOT NULL and default expressions. Composite primary keys become a table-level constraint, SQLite gets `INTEGER PRIMARY KEY AUTOINCREMENT`, PostgreSQL gets identity columns, MySQL uses InnoDB and ClickHouse uses `ENGINE = MergeTree ORDER BY (primary keys)`. Validation and server errors stay in the dialog; on success the schema reloads.
+- **Structure view** — Column types, nullability, defaults, primary key and auto-increment badges; index names, uniqueness and definitions; CREATE TABLE/VIEW DDL (SQLite from `sqlite_master`, MySQL via `SHOW CREATE TABLE`, PostgreSQL generated from metadata or via `pg_get_viewdef`) with one-click copy.
+- **Redis browser** — Scans keys by glob pattern (such as `user:*`) and lists them with type badges and TTLs, with "Load More" paging. Clicking a key opens a dedicated tab:
+  - `string`: view and edit the text (the TTL is kept); binary values are shown read-only;
+  - `hash`: a field/value grid with add field, edit value and delete selected fields;
+  - `list`: indexed view with push, edit by index and exact deletion of an index (duplicate values elsewhere are untouched);
+  - `set`: member list with add and delete;
+  - `zset`: members ordered by score, with add/update score and delete;
+  - `stream`: entry IDs and fields, with **Add Entry** (one `field=value` per line) and delete selected entries after confirmation;
+  - any key can be renamed (the value and its TTL move to the new name; an existing destination key is never overwritten and the dialog says so), get a new TTL in seconds or be made persistent, copy its name, or be deleted. Rename from the pencil button in the key tab or from the sidebar context menu; open key tabs and the sidebar list update in place. Key lists and collection grids support copy, search and context menus.
+- **MongoDB document browser** — Pick a database in the sidebar (the default database or every visible one) and filter collections/views by name; click a collection to open a document tab:
+  - documents are shown in a grid built from the union of their top-level fields (`_id` first, right-aligned numbers, italic missing/`NULL` values, nested objects and arrays as Extended JSON, ObjectIds as hex, dates as ISO time) with cell selection and `⌘C` copy;
+  - filter with relaxed Extended JSON (such as `{"age": {"$gt": 30}}`, supporting `$oid`, `$date` and other operators), ordered by `_id` and paged (20/50/100/200 documents per page);
+  - double-click any cell, or use **Edit / Add Document**, to add or replace a whole document in a JSON editor (leave `_id` out when adding to get an ObjectId); errors stay in the dialog;
+  - delete selected documents in a batch after confirmation; the **Indexes** sub-view lists index names, uniqueness and key definitions, creates unique or compound indexes (**New Index…** with keys such as `{"active": 1, "age": -1}`) and drops existing indexes after confirmation (`_id_` stays); `⌘R` refreshes documents, indexes or reruns the pipeline;
+  - the **Aggregate** sub-view runs an aggregation pipeline written as a relaxed Extended JSON array (for example `[{"$match": {"active": true}}, {"$group": {"_id": "$name", "n": {"$sum": 1}}}]`), shows the results in the same document grid and caps output at 500 documents.
+- **SQL execution plans** — The **Explain** button in the query toolbar shows the plan of the first statement in the selection (or editor) without running it (SQLite `EXPLAIN QUERY PLAN`; PostgreSQL, MySQL, MariaDB and ClickHouse `EXPLAIN`). It never triggers the destructive-statement confirmation, marks the result with an "Execution plan" badge, and a normal Run clears it.
+- **Sort table data by clicking headers** — Click any column header in a table's Data grid to sort by that column (click again to reverse; the header shows an arrow). Sorting runs as a database `ORDER BY`, with the primary key as a tie-breaker so paging stays stable, and survives filtering.
+- **Redis command console** — Open it from the sidebar terminal button, the connection context menu or `⌘T` on a Redis connection: one command per line (quoted arguments, backslash escapes and `#` comments are supported), run with `⌘⏎`, with redis-cli-style replies (numbered arrays/hashes, integers, errors in red). `FLUSHALL`, `FLUSHDB`, `SHUTDOWN` and `SWAPDB` ask for confirmation first; output can be cleared and input copied.
+- **Session restore** — Closing the app remembers the open tabs: query tabs with SQL (unsaved SQL comes back still marked unsaved), SQL file tabs (compared with the file on disk, so unsaved changes keep prompting), table data/structure tabs, Redis key tabs and Redis console input, along with the active tab and new-tab numbering. On the next launch the remembered connection and the active tab's connection reconnect automatically; tabs on other connections load once their connection opens and show Retry instead of spinning while disconnected.
+- **Settings panel** — Open with `⌘,`, the gear button at the bottom right of the status bar, MyDB → Settings… or the command palette: theme (follow system / light / dark), interface language, default rows per page for newly opened table tabs (50–1000), whether destructive SQL asks for confirmation first (turn it off to run `DROP` or `UPDATE`/`DELETE` without `WHERE` directly; dangerous Redis commands still confirm), and view or copy the data directory path, whether MyDB checks for updates automatically at launch (with a **Check for Updates…** button), and whether prerelease versions are offered. Changes apply immediately and are saved.
+- **Software updates** — Released builds check the GitHub release feed for a newer version in the background at launch (at most once a day) and show an **Update X.Y.Z** pill in the status bar when one is available; automatic checks can be turned off in Settings. **MyDB → Check for Updates…** (also in Settings and the command palette) renders the Markdown release notes, links to the release page, can **Skip This Version** (automatic checks stay quiet until a newer one appears) and, in builds that can write to their install location, installs the signed update in place with download progress before offering **Restart Now**. Updates are Ed25519-signed and verified against the public key in `mygo.json`; development and package-manager builds fall back to a read-only GitHub releases check so they still show the latest version and notes, and can be toggled to include prereleases in Settings.
+- **Release workflow (GitHub Actions)** — Pushing a `v*` tag that matches `version` in `mygo.json` creates a draft GitHub release, builds macOS, Windows and Linux packages on separate runners, uploads signed update archives, deltas and manifests when `MYGO_UPDATER_PRIVATE_KEY` is configured (or the plain installers when it is not), and publishes the release. Prerelease tags such as `v0.3.0-beta.1` are published as prereleases; release notes come from `CHANGELOG.md`.
+- **Interface** — Follows the system light/dark appearance; resizable sidebar and result split with persisted sizes; remembered window bounds; English and Simplified Chinese (MyDB menu → Language).
+- **Command palette** — `⌘K` for new/open/save SQL, new connection, run, run statement at cursor, export database as SQL, refresh, history, reconnect, format SQL, new table, export table, import CSV, check for updates and more.
+
+### Screenshots
+
+| Table data and paging | Table structure |
+| --- | --- |
+| ![Table data](docs/screenshots/table-data.png) | ![Table structure](docs/screenshots/table-structure.png) |
+
+| Cell editor | Add row |
+| --- | --- |
+| ![Cell editor](docs/screenshots/cell-edit.png) | ![Add row](docs/screenshots/add-row.png) |
+
+| Connections | Query history |
+| --- | --- |
+| ![Connection dialog](docs/screenshots/connection-dialog.png) | ![Query history](docs/screenshots/history.png) |
+
+| SQL file | CSV import and column mapping |
+| --- | --- |
+| ![SQL file](docs/screenshots/sql-file.png) | ![CSV import](docs/screenshots/import-csv.png) |
+
+| Redis string and TTL | Redis hash |
+| --- | --- |
+| ![Redis string](docs/screenshots/redis-string.png) | ![Redis hash](docs/screenshots/redis-hash.png) |
+
+| Redis sorted set | Redis TTL editor |
+| --- | --- |
+| ![Redis sorted set](docs/screenshots/redis-zset.png) | ![Redis TTL](docs/screenshots/redis-ttl.png) |
+
+| SSH tunnel connection | Redis command console |
+| --- | --- |
+| ![SSH tunnel](docs/screenshots/ssh-connection.png) | ![Redis console](docs/screenshots/redis-console.png) |
+
+| Session restore | SSH tunnel test passed |
+| --- | --- |
+| ![Session restore](docs/screenshots/session-restored.png) | ![SSH test](docs/screenshots/ssh-test.png) |
+
+| Settings | Settings in dark theme |
+| --- | --- |
+| ![Settings](docs/screenshots/settings.png) | ![Dark settings](docs/screenshots/settings-dark.png) |
+
+| Excel import and mapping | Execution plan |
+| --- | --- |
+| ![Excel import](docs/screenshots/import-xlsx.png) | ![Execution plan](docs/screenshots/explain-plan.png) |
+
+| Header-click sorting | CSV import |
+| --- | --- |
+| ![Sorted table](docs/screenshots/table-sorted.png) | ![CSV import](docs/screenshots/import-csv.png) |
+
+| MongoDB documents | MongoDB document editor |
+| --- | --- |
+| ![MongoDB documents](docs/screenshots/mongo-documents.png) | ![MongoDB editor](docs/screenshots/mongo-doc-editor.png) |
+
+| MongoDB connection | MongoDB indexes |
+| --- | --- |
+| ![MongoDB connection](docs/screenshots/mongo-connection.png) | ![MongoDB indexes](docs/screenshots/mongo-indexes.png) |
+
+| Dark theme | Chinese interface |
+| --- | --- |
+| ![Dark theme](docs/screenshots/dark-query.png) | ![Chinese interface](docs/screenshots/zh-table.png) |
+
+| ClickHouse connection | ClickHouse schema browser |
+| --- | --- |
+| ![ClickHouse connection](docs/screenshots/clickhouse-connection.png) | ![ClickHouse sidebar](docs/screenshots/clickhouse-sidebar.png) |
+
+| ClickHouse table (read-only) | SQL dump dialog |
+| --- | --- |
+| ![ClickHouse table](docs/screenshots/clickhouse-table.png) | ![SQL dump](docs/screenshots/dump-dialog.png) |
+
+| Partial results with Error tab | Earlier result set after a later error |
+| --- | --- |
+| ![Partial results error tab](docs/screenshots/partial-error-tab.png) | ![Earlier result tab](docs/screenshots/partial-result-tab.png) |
+
+| Redis rename key dialog | Redis key renamed |
+| --- | --- |
+| ![Redis rename](docs/screenshots/redis-rename.png) | ![Redis renamed](docs/screenshots/redis-renamed.png) |
+
+| Software update available | Update installed, restart offered |
+| --- | --- |
+| ![Update available](docs/screenshots/update-available.png) | ![Update installed](docs/screenshots/update-installed.png) |
+
+| Up to date | Update pill in the status bar |
+| --- | --- |
+| ![Up to date](docs/screenshots/update-up-to-date.png) | ![Update pill](docs/screenshots/update-status-pill.png) |
+
+| New table designer | MongoDB aggregation pipeline |
+| --- | --- |
+| ![New table](docs/screenshots/new-table-dialog.png) | ![MongoDB aggregate](docs/screenshots/mongo-aggregate.png) |
+
+| MongoDB new index | Redis stream entry editor |
+| --- | --- |
+| ![MongoDB new index](docs/screenshots/mongo-new-index.png) | ![Redis stream add](docs/screenshots/redis-stream-add.png) |
+
+> Screenshots are rendered headlessly by the test suite through MyGo's renderer at 1360×860, without opening a window.
+
+## How it relates to DBX
+
+DBX is a Tauri 2 + Rust + Vue 3 database tool supporting 100+ databases, with a built-in AI assistant, MCP server, CLI and plugin system. MyDB borrows the core workflow — connections, schema tree, SQL editor, result grid, SQL files, table editing, import/export, history and the Redis browser — and rewrites it entirely in Go with MyGo's native UI, aiming for:
+
+- one pure-Go binary that starts quickly, uses little memory and cross-compiles to macOS, Windows and Linux;
+- a native Go state model and GPU-drawn desktop UI without WebView, Node or a Rust toolchain.
+
+The current scope covers seven engines — SQLite, MySQL, MariaDB, PostgreSQL, ClickHouse, MongoDB and Redis — with SSH tunnels, a Redis command console and a SQL dump tool. SQL Server, Oracle, DuckDB and other engines, AI, MCP, a CLI and plugins are not implemented and are natural next steps.
+
+## Requirements
+
+- **Go 1.27.3 or newer** (as in `go.mod`)
+- macOS 12+, Windows 10/11 or a Linux desktop with GTK 3
+- No cgo, Node, Bun or Rust is needed to build or run it (`go tool mygo build` only uses the pinned Go tool dependency for packaging)
+
+## Quick start
+
+```sh
+# Run directly
+go run .
+
+# Run the tests
+go test ./...
+
+# Optional live reload during development
+go tool mygo dev
+```
+
+On first launch there are no connections; click **New Connection**:
+
+- **SQLite**: click **Browse…** for an existing database file, or type a path — a missing file is created.
+- **MySQL / MariaDB / PostgreSQL**: enter host, port, user, password and database. PostgreSQL defaults to the `postgres` database; MySQL and MariaDB may leave the database empty to browse every database the user can access. **Test Connection** validates before saving.
+- **MongoDB**: enter host, port (27017 by default), optional user/password and default database; extra URI parameters such as `authSource=admin&replicaSet=rs0` go in **Extra parameters**, and TLS (SSL mode) is optional. After connecting, pick a database and click a collection in the sidebar.
+- **ClickHouse**: enter host, native protocol port (9000 by default; use your server's `tcp_port`), user (`default` by default), password and database (`default` by default), with optional TLS (SSL mode). The browser is read-only for table data (no cell edit, add row or import); use the SQL editor or a query tab for `INSERT`/`ALTER`/`DROP`. SSH tunnels work for ClickHouse like other network engines; extra URI parameters are not shown.
+- **Redis**: enter host, port (6379 by default), an optional ACL user and password, the database index (0 by default) and whether to use TLS (SSL mode). After connecting, filter keys by pattern in the sidebar and click one to browse it.
+
+### Packaging
+
+```sh
+go tool mygo build                                  # current platform
+go tool mygo build -platform darwin/universal       # macOS universal
+go tool mygo build -platform windows/amd64,windows/arm64
+go tool mygo build -platform linux/amd64,linux/arm64
+```
+
+Artifacts go to `build/<os>-<arch>/` (`MyDB.app` and a `.dmg` on macOS). App metadata lives in `mygo.json`; the icon is `resources/icon.png`.
+
+### Releasing a version
+
+1. Bump `version` in `mygo.json` (and the fallback in `main.go`) and add the matching `## X.Y.Z` section to `CHANGELOG.md`; that section becomes the update's release notes.
+2. Add the update signing key as the repository secret `MYGO_UPDATER_PRIVATE_KEY` (the private key printed by `go tool mygo keygen`; keep it out of the repository: `gh secret set MYGO_UPDATER_PRIVATE_KEY < mygo-update.key`). The matching public key is already in `mygo.json`.
+3. Commit, tag `vX.Y.Z` and push the tag.
+
+The workflow in `.github/workflows/release.yml` verifies that the tag matches `mygo.json`, creates a draft release, builds macOS, Windows and Linux on separate runners, points `updates.github` at the actual `owner/repo` and runs `go tool mygo build -platform … -upload`. For a local release build use `scripts/build-local.sh` (it patches `updates.github` from the origin remote or `MYDB_GITHUB_REPO`, runs `go tool mygo build`, and restores `mygo.json`); `scripts/check-version.sh` verifies `mygo.json`, `main.go` and `CHANGELOG.md` agree and runs in CI. With the secret set, signed update archives, deltas and `update-<target>.json` manifests are uploaded so installed apps can update in place. Without the secret it still builds and attaches the `.dmg`, Windows setup `.exe`, Linux `.tar.gz` / `.deb` / `.rpm` installers to the release. A final job publishes the release; prerelease tags such as `v0.3.0-beta.1` are published with `--prerelease --latest=false`.
+
+## Shortcuts
+
+Use `⌘` on macOS and `Ctrl` on Windows/Linux.
+
+| Shortcut | Action |
+| --- | --- |
+| `⌘⏎` | Run the current query (only the selected SQL when there is a selection) |
+| `⌘⇧⏎` | Run only the SQL statement under the caret |
+| `⌘T` | New query tab (SQL connections) or Redis command tab (Redis connections) |
+| `⌘O` | Open a SQL file in a new tab |
+| `⌘S` / `⌘⇧S` | Save / Save SQL As |
+| `⌘⇧N` | New connection |
+| `⌘R` | Refresh the active table, Redis key/keys, or the selected connection's schema |
+| `⌘⇧H` | Open query history |
+| `⌘K` | Command palette (when no text field has focus) |
+| `⌘,` | Open Settings |
+| `⌘W` | Close the active tab (asks first for unsaved SQL), or the window when no tab is open |
+| `⌘C` | Copy the selected cell block as TSV while a result or Redis collection grid has focus |
+| Right-click a grid row | Copy cell / row, or **Copy as INSERT** for a SQL result or table row |
+| Double-click a cell / Enter | Edit a cell of a table with a primary key; edit Redis hash/list values or zset scores |
+
+## Data and security
+
+- The default data directory is `os.UserConfigDir()/mydb`: `~/Library/Application Support/mydb` on macOS, usually `~/.config/mydb` on Linux and `%AppData%\mydb` on Windows. Set `MYDB_HOME` to override it for tests, portable installs or separate profiles.
+- `mydb.json` (`0600`) stores connections without passwords, query history and layout settings. A corrupt file is moved aside as `mydb.json.bak` so the app still starts.
+- Passwords live in the OS credential store via `mygo.Secrets`. They are read on a background goroutine when connecting or opening the edit dialog, so the UI never blocks.
+- Packaged builds use the `dev.mydb.app` identifier; `mygo dev` builds keep their secrets under a separate development service name.
+
+## Project layout
+
+```
+.
+├── main.go                    Entry point: load config, set the menu, open the main window
+├── mygo.json                  MyGo app configuration (name, identifier, version, updates)
+├── CHANGELOG.md               Release notes; the current version's section ships with updates
+├── .github/workflows/release.yml  Tag-driven GitHub release: verify version, build, upload, publish
+├── .github/workflows/ci.yml       Formatting, version check, vet, unit tests, Linux/Windows builds
+├── .github/workflows/live.yml     Scheduled/manual live tests against six database containers
+├── scripts/                       check-version.sh and build-local.sh helpers
+├── resources/icon.png         1024×1024 app icon
+├── internal/
+│   ├── sqlutil/               SQL lexer: statement splitting, comments/quotes/dollar quotes, destructive detection
+│   ├── database/              Data access layer
+│   │   ├── database.go        Kind/Config/DSN/Open/Inspect/Version for every engine
+│   │   ├── clickhouse.go      ClickHouse open and schema inspection (system.tables/columns, primary keys)
+│   │   ├── create.go          CREATE TABLE builder and column type suggestions for the table designer
+│   │   ├── dump.go            Streaming SQL dump (tables, views, extras, batched INSERTs), progress and cancellation
+│   │   ├── query.go           Execute, Value display formatting, result sets
+│   │   ├── inspect.go         SQLite/MySQL/PostgreSQL/ClickHouse schema inspection, generated columns and DDL
+│   │   ├── edit.go            Paged reads, full reads, cell/row edits, batched transactional inserts
+│   │   ├── redis.go           Redis session: key scan, rename, types/TTL, per-type reads and writes, atomic list delete
+│   │   ├── redis_command.go   Redis command parsing, Do execution and reply formatting
+│   │   ├── mongo.go           MongoDB session: databases/collections/indexes, paged documents, insert/replace/delete
+│   │   ├── explain.go         SQL execution-plan statement builder (EXPLAIN / EXPLAIN QUERY PLAN)
+│   │   ├── clickhouse_live_test.go  Opt-in live ClickHouse integration test
+│   │   └── live_test.go       Opt-in live PostgreSQL / MySQL / MariaDB / MongoDB / Redis integration tests
+│   ├── tunnel/                SSH tunnel: password/key/passphrase auth, local forwarding listener, direct-tcpip
+│   ├── xlsx/                  Pure-Go .xlsx reader: zip + XML, shared/inline strings, first worksheet
+│   ├── store/                 Persistence: connections, history, settings, session tabs, keychain/file secrets
+│   └── app/                   MyGo native UI
+│       ├── app.go             State, root view, command palette, status bar, main pane
+│       ├── sidebar.go         Connection list and SQL schema outline
+│       ├── tabs.go            Tab management, query and table tabs
+│       ├── query.go           SQL toolbar, editor, results (incl. Error tab), run/current-statement and cancel
+│       ├── dump.go            Export Database modal and streamed dump-to-file
+│       ├── grid.go            Virtualized grid, selection, TSV copy, cell menu (incl. Copy as INSERT)
+│       ├── tableview.go       Data toolbar, pagination, structure view, export/import menu
+│       ├── files.go           SQL file open/save, dropped files, unsaved-close confirmation
+│       ├── importcsv.go       CSV parsing, delimiter detection, column mapping and transactional import
+│       ├── export.go          CSV / JSON export (query results and whole tables)
+│       ├── redis_sidebar.go   Redis key search, paged scan and key list
+│       ├── redis_ui.go        Redis key tabs, per-type viewers/editors, rename, TTL, stream entries and deletion
+│       ├── redis_console.go   Redis command console tab and execution
+│       ├── mongo_sidebar.go   MongoDB database chooser, collection filter and list
+│       ├── mongo_ui.go        MongoDB document tab, JSON filter/paging, CRUD, aggregate pipelines and index management
+│       ├── update.go          Software Update dialog, Markdown notes, skip/prerelease settings and install progress
+│       ├── update_fetch.go    Read-only GitHub releases fallback and semantic version comparison
+│       ├── designer.go        New Table dialog: columns, keys, types, validation and DDL execution
+│       ├── settings.go        Settings dialog: theme, language, default page size, destructive SQL guard, updates, data directory
+│       ├── session.go         Session snapshot, restore and lazy-tab marking
+│       ├── dialogs.go         Connection dialog (with SSH tunnel), cell editor, add row, confirms, history
+│       ├── menu.go            Application menu and language switching
+│       ├── i18n.go            English and Simplified Chinese strings
+│       └── icons.go           SVG icons
+└── docs/screenshots/          Headless-rendered screenshots used by the docs
+```
+
+### Design notes
+
+- **Pure-Go drivers**: SQLite uses `modernc.org/sqlite`, MySQL/MariaDB use `go-sql-driver/mysql`, PostgreSQL uses `pgx/v5/stdlib`, ClickHouse uses `ClickHouse/clickhouse-go/v2` over its native protocol, MongoDB uses `mongo-driver/v2` and Redis uses `redis/go-redis/v9`, so `GOOS=linux` and `GOOS=windows` cross-compile with no C toolchain.
+- **Threading**: All UI state is owned by the UI thread. Connections, schema inspection, queries, Redis scans/writes, imports and exports run on background goroutines and publish their results through `Window.Update`. Tests inject a synchronous executor so flows are deterministic.
+- **Limits**: A single SQL statement keeps at most 10,000 rows in memory and marks the result truncated. Table reads use `LIMIT/OFFSET` with a stable primary-key order; whole-table export reads at most 100,000 rows and reports truncation; Redis collections show the first 1,000 items and mark truncation.
+- **Parameterized writes and transactions**: Cell updates, inserts, deletes and batched CSV imports bind parameters rather than interpolating user input; imports and multi-row deletes run in transactions. Table filters and Redis glob patterns are passed as typed by the user, and errors are shown with a Retry button.
+- **Redis details**: Single-node Redis is supported (no Cluster or Sentinel yet). String writes use `SET ... KEEPTTL` so existing expiry is preserved. Rename uses `RENAMENX`, so a destination key that already exists is reported to the user instead of being overwritten. Deleting a list element marks it with a unique token and removes that token inside a transaction, so equal values elsewhere in the list stay intact.
+- **SQL dump details**: The dump streams through an `io.Writer`, inspects each table, and keeps only the columns the engine can insert (generated/computed columns are skipped). Inserts are batched in groups of 50. It covers tables, indexes inside `CREATE TABLE`, views and table data; stored procedures/functions, triggers, sequences, owners, grants and comments are not included. ClickHouse table data is dumped read-only in the same way, using its literal syntax (`unhex`, backslash escapes).
+- **SQL formatting and DDL**: `sqlutil.Format` is a token-based layout pass sharing the dialect-aware lexer; it never rewrites literals, comments or dollar-quoted bodies. `database.CreateTableSQL` builds engine-specific DDL from the designer's columns and is shared by the UI and unit tests.
+- **Updates**: `mygo.Updater` reads the release manifest published by `mygo build -upload`, compares semantic versions and verifies the archive's Ed25519 signature against `updates.publicKey` in `mygo.json` before replacing the app. The UI wraps it in an `UpdateBackend` interface so tests exercise checking, release notes, progress, install failures and restart without network access. A background check at launch only adds the status-bar pill and a toast; the full dialog opens on demand.
+- **SSH tunnels**: Built on `golang.org/x/crypto/ssh`: a random loopback port forwards each connection to the database and closes with the session. Host keys are checked against `~/.ssh/known_hosts` and `<data dir>/known_hosts`; with trust on first use an unknown key is appended to the app's file (`0600`) and a key that differs from the recorded one is rejected with a `HostKeyMismatchError` naming both fingerprints. Authentication supports passwords, OpenSSH private keys (optionally encrypted) and keys exposed by `$SSH_AUTH_SOCK` through `ssh/agent`.
+
+## Testing
+
+```sh
+go test ./...
+go vet ./...
+GOOS=linux go build ./...
+GOOS=windows go build ./...
+```
+
+- `internal/sqlutil`: SQL splitting/`Spans`, statement-at-cursor lookup, and statement classification / destructive detection.
+- `internal/database`: end-to-end SQLite tests, SQL dump round-trip (generated columns, blobs, quotes/newlines/unicode, schema-only/data-only, literal quoting and `FormatInsert`), DSN tests and Redis command parsing/formatting unit tests; opt-in live PostgreSQL, MySQL, MariaDB, ClickHouse, MongoDB and Redis integration tests (metadata, DDL, paging/filtering, edits, batch rollback, execution plans, dumps, Mongo document filter/paging/replace/delete/indexes, key scan/rename, all Redis value types, TTL and more).
+- `internal/tunnel`: an in-process SSH test server and TCP echo server verify password auth, unencrypted and encrypted key auth, concurrent forwarding, close cleanup, unreachable targets and error paths.
+- `internal/xlsx`: `.xlsx` parser unit tests (shared strings, inline/rich text, booleans, sparse cells and empty-row trimming, relationship-based sheet lookup, corrupt-file errors).
+- `internal/store`: JSON persistence, database/SSH passwords and key passphrases kept out of the data file, secret store interface, history trimming, session tab persistence, settings persistence, corrupt-file backup.
+- `internal/app`: headless tests with MyGo's `ui.Tester` driving the real view — clicking Connect, opening a table from the outline, paging and filtering, header-click sorting, editing cells, adding/deleting rows, structure view and DDL, execution plans (without running the statement), history, command palette, `⌘⏎` run, `⌘C` copy, context menus, destructive confirmation, switching to Chinese, SQL file open/save/dirty close, CSV import and column mapping, Excel import and error display, the settings dialog (immediate theme switch, persistence, default page size, behavior when the destructive guard is off), Redis key browsing and editing, SQL session restore, SSH validation/error paths, a live SSH-tunnelled Redis connection (`MYDB_TEST_REDIS`), the Redis command console and key rename (`MYDB_TEST_REDIS`), MongoDB validation, session restore and the document browser against a live server (`MYDB_TEST_MONGO`), ClickHouse connection validation and browser UI (`MYDB_TEST_CLICKHOUSE`), running the statement at the cursor, Copy as INSERT, the SQL dump dialog and file restore, partial multi-statement results with an Error tab, and the update flow (available, up to date, errors, retry, download progress, failed install, non-installable builds, restart, automatic-check pill, skip version, prerelease setting, 24-hour throttle, persisted opt-out, Markdown notes, read-only GitHub fallback and semantic version comparison) through a fake update backend; SQL formatting from toolbar, palette and selection; the table designer (validation, creation, duplicate table errors); dump progress and cancel; SSH host-key verification/TOFU/mismatch and ssh-agent in `internal/tunnel`; and live Redis stream editing and MongoDB aggregation/index management.
+
+### Live integration tests (optional)
+
+Live tests skip unless their environment variables are set. Start throwaway servers with Docker (or point them at your own test databases), then run:
+
+```sh
+docker run -d --rm --name mydb-pg-test -e POSTGRES_PASSWORD=password -e POSTGRES_USER=testuser -e POSTGRES_DB=testdb -p 55432:5432 postgres:16-alpine
+docker run -d --rm --name mydb-mysql-test -e MYSQL_ROOT_PASSWORD=password -e MYSQL_DATABASE=testdb -p 53306:3306 mysql:8.4
+docker run -d --rm --name mydb-mariadb-test -e MARIADB_ROOT_PASSWORD=password -e MARIADB_DATABASE=testdb -p 53307:3306 mariadb:11
+docker run -d --rm --name mydb-mongo-test -p 57017:27017 mongo:7
+docker run -d --rm --name mydb-clickhouse-test -e CLICKHOUSE_USER=testuser -e CLICKHOUSE_PASSWORD=chpw123 -e CLICKHOUSE_DB=default -p 59000:9000 -p 58123:8123 clickhouse/clickhouse-server:24.8
+docker run -d --rm --name mydb-redis-test -p 56379:6379 redis:7-alpine
+
+MYDB_TEST_POSTGRES='postgres://testuser:password@127.0.0.1:55432/testdb?sslmode=disable' \
+MYDB_TEST_MYSQL='mysql://root:password@127.0.0.1:53306/testdb' \
+MYDB_TEST_MARIADB='mysql://root:password@127.0.0.1:53307/testdb' \
+MYDB_TEST_MONGO='mongodb://127.0.0.1:57017/testdb' \
+MYDB_TEST_CLICKHOUSE='clickhouse://testuser:chpw123@127.0.0.1:59000/default' \
+MYDB_TEST_REDIS='redis://127.0.0.1:56379/9' \
+go test -p 1 -count=1 ./...
+```
+
+> Live tests flush the Redis database named in the URL (DB 9 here), so point them only at dedicated test instances. `-p 1` runs packages one after another so both packages' Redis tests can reuse that database without clearing each other's keys.
+>
+> The live suites have been run against PostgreSQL 16, MySQL 8.4, MariaDB 11, ClickHouse 24.8, MongoDB 7.0 and Redis 7.4 containers, including a live Redis connection through an in-process SSH server, the Redis command console, key rename, the MongoDB document browser and ClickHouse schema browsing and dumps. This round of changes ran the full live suite (including the new ClickHouse, dump, current-statement and Redis rename coverage) against all six containers; all passed.
+
+Regenerate the documentation screenshots:
+
+```sh
+MYDB_SHOTS=1 MYDB_SHOT_DIR=/tmp/mydb-shots \
+MYDB_TEST_REDIS='redis://127.0.0.1:56379/10' \
+MYDB_TEST_CLICKHOUSE='clickhouse://testuser:chpw123@127.0.0.1:59000/default' \
+go test -p 1 ./internal/app/ -count=1
+```
+
+## Known limitations and next steps
+
+- SQLite, MySQL, MariaDB, PostgreSQL, ClickHouse, MongoDB and Redis are supported; SQL Server, Oracle, DuckDB and others are not yet.
+- The ClickHouse browser is read-only for table data: cells cannot be edited, rows cannot be added and CSV/Excel import is disabled (Copy as INSERT is available); use the SQL editor for mutations. ClickHouse connections do not accept extra URI parameters.
+- The table designer creates new tables only; altering or dropping existing columns, renaming tables and managing indexes through a dialog are not available yet (use SQL). SQL formatting is a layout pass for common statements, not a full dialect formatter; it does not reflow comments attached to clauses.
+- SQL dump covers tables, views, data, standalone indexes and triggers (SQLite), indexes, functions, triggers and unowned sequences (PostgreSQL), and triggers (MySQL/MariaDB); MySQL/MariaDB routines and events, PostgreSQL procedures/aggregates/owned sequences, owners/grants, comments and cross-database references are not dumped. Large dumps stream from a single snapshot-less read, so concurrent writes during export are not isolated.
+- The MongoDB browser targets everyday browsing and CRUD plus raw aggregation pipelines and single/compound index create/delete: the grid expands top-level fields only (nested values show as Extended JSON), documents are edited as a whole JSON document and pipelines are edited as JSON text; there is no visual pipeline builder, raw mongosh console, GridFS browser or sharded/replica-set topology management yet.
+- Execution plans show the server's raw plan rows (SQLite `EXPLAIN QUERY PLAN` or PostgreSQL / MySQL / MariaDB / ClickHouse `EXPLAIN`); `EXPLAIN ANALYZE` and a visual plan tree/field lineage are not implemented yet.
+- Redis is single-node only (no Cluster or Sentinel); stream entries can be added and deleted but not edited in place (fields are immutable in Redis) and capped at the first 1,000 entries; the key list scans in pages of up to 500 keys. Rename keeps the value and TTL and refuses to overwrite an existing key (`RENAMENX`).
+- SSH tunnels support passwords, OpenSSH private keys, ssh-agent and host-key verification with trust on first use; ProxyJump/chained jump hosts, per-host key policies (strict-only mode in the UI), ssh-agent forwarding and database client certificates are not supported yet.
+- Session restore does not keep query results, Redis console output, table filters/sorts or page numbers (tables and MongoDB documents reload from the first page, in default `_id` order).
+- In-place updates require a signed release build that can write to its install location (`mygo.Updater.Enabled()`): development builds and package-manager installs (`/opt`, AppImage) fall back to a read-only release check and cannot self-update. Prereleases are only offered when enabled in Settings, there is no download cancel or delta progress beyond bytes, and skipping a version is remembered for automatic checks only.
+- No data compare, ER diagrams or visual explain plans yet; there is no SQL dump import or table-alter dialog.
+- Excel import reads the first worksheet only; formula cells use their cached value (empty without one), merged cells/styles and Excel date serial numbers are read as raw values; formatted dates, legacy `.xls` files and choosing among sheets are not supported yet.
+- The settings panel does not include editor font size/zoom or customizable shortcuts yet.
+- The filter box accepts raw SQL `WHERE` conditions; there is no visual query builder.
+- Binary cells are shown read-only in the grid (hex or byte count) and cannot be edited as SQL BLOBs in the UI yet.
+- Query result grids are read-only; edit table data from a table's Data tab (requires a primary key).
+- Natural next steps: SQL formatting, visual explain plans, ER diagrams, more engines, multiple windows, AI/MCP integration.

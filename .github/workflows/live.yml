@@ -1,0 +1,58 @@
+name: Live database tests
+
+# Runs the opt-in integration suites against real database servers in
+# containers. Trigger it manually or let the weekly schedule catch driver and
+# server regressions. Pull requests run only the fast unit tests in ci.yml.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Start database containers
+        run: |
+          docker run -d --name mydb-pg-test -e POSTGRES_PASSWORD=testpw -e POSTGRES_USER=testuser -e POSTGRES_DB=testdb -p 55432:5432 postgres:16-alpine
+          docker run -d --name mydb-mysql-test -e MYSQL_ROOT_PASSWORD=testpw -e MYSQL_DATABASE=testdb -p 53306:3306 mysql:8.4
+          docker run -d --name mydb-mariadb-test -e MARIADB_ROOT_PASSWORD=testpw -e MARIADB_DATABASE=testdb -p 53307:3306 mariadb:11
+          docker run -d --name mydb-mongo-test -p 57017:27017 mongo:7
+          docker run -d --name mydb-redis-test -p 56379:6379 redis:7.4-alpine
+          docker run -d --name mydb-clickhouse-test -e CLICKHOUSE_USER=testuser -e CLICKHOUSE_PASSWORD=chpw123 -e CLICKHOUSE_DB=default -p 59000:9000 -p 58123:8123 clickhouse/clickhouse-server:24.8
+      - name: Wait for the servers
+        run: |
+          wait_for() {
+            name="$1"; shift
+            for i in $(seq 1 60); do
+              if "$@" >/dev/null 2>&1; then echo "$name is ready"; return 0; fi
+              sleep 2
+            done
+            echo "::error::$name did not become ready"; docker logs "$name" | tail -50 || true; return 1
+          }
+          wait_for mydb-pg-test docker exec mydb-pg-test pg_isready -U testuser -d testdb
+          wait_for mydb-mysql-test docker exec mydb-mysql-test mysqladmin ping -h 127.0.0.1 -uroot -ptestpw
+          wait_for mydb-mariadb-test docker exec mydb-mariadb-test mariadb-admin ping -h 127.0.0.1 -uroot -ptestpw
+          wait_for mydb-mongo-test docker exec mydb-mongo-test mongosh --quiet --eval 'db.runCommand({ping:1}).ok'
+          wait_for mydb-redis-test docker exec mydb-redis-test redis-cli ping
+          wait_for mydb-clickhouse-test docker exec mydb-clickhouse-test clickhouse-client --user testuser --password chpw123 -q 'SELECT 1'
+      - name: Run live integration tests
+        env:
+          MYDB_TEST_POSTGRES: "postgres://testuser:testpw@127.0.0.1:55432/testdb?sslmode=disable"
+          MYDB_TEST_MYSQL: "mysql://root:testpw@127.0.0.1:53306/testdb"
+          MYDB_TEST_MARIADB: "mysql://root:testpw@127.0.0.1:53307/testdb"
+          MYDB_TEST_MONGO: "mongodb://127.0.0.1:57017/testdb"
+          MYDB_TEST_REDIS: "redis://127.0.0.1:56379/9"
+          MYDB_TEST_CLICKHOUSE: "clickhouse://testuser:chpw123@127.0.0.1:59000/default"
+        run: go test -p 1 -count=1 ./...
+      - name: Stop containers
+        if: always()
+        run: docker rm -f mydb-pg-test mydb-mysql-test mydb-mariadb-test mydb-mongo-test mydb-redis-test mydb-clickhouse-test || true

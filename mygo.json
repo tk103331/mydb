@@ -1,0 +1,15 @@
+{
+  "name": "MyDB",
+  "slug": "mydb",
+  "identifier": "dev.mydb.app",
+  "version": "0.2.0",
+  "out": "build",
+  "copyright": "© 2026 MyDB",
+  "linux": {
+    "webview": false
+  },
+  "updates": {
+    "publicKey": "pSfFJsYTOfsLt8fOCr5wkNlR4VNjNYkHOFQ7lfMIrzE=",
+    "github": "tk103331/mydb"
+  }
+}

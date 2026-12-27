@@ -1,0 +1,703 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
+
+	"mydb/internal/database"
+	"mydb/internal/sqlutil"
+	"mydb/internal/store"
+)
+
+// queryView is the layout of a SQL tab: toolbar, editor and results.
+func (a *App) queryView(c *ui.Context, tab *Tab) {
+	q := tab.Query
+	t := c.Theme()
+	conn := a.conns[q.connID]
+
+	// Toolbar above the editor.
+	bar := ui.Row(c).Height(40).Shrink(0).Padding(0, 10).Gap(8).AlignItems(ui.Center).
+		BorderWidth(0, 0, 1, 0).BorderColor(t.Border)
+	bar.Children(func() {
+		if q.running {
+			btn := ui.Button(c, "").Padding(4, 11).Height(28).Label(a.T("stop")).Tooltip(a.T("stop_tooltip"))
+			btn.Children(func() {
+				ui.Icon(c, icStop).Size(11, 11).TextColor(t.Danger)
+				ui.Text(c, a.T("stop")).FontSize(12.5).FontWeight(500)
+			})
+			if btn.Clicked() {
+				a.stopQuery(q)
+			}
+			ui.Spinner(c).Size(14, 14)
+		} else {
+			a.toolbarButton(c, icPlay, a.T("run"), true, func() { a.runQuery(tab) }).Tooltip(a.T("run_tooltip"))
+			a.toolbarButton(c, icPlan, a.T("explain"), false, func() { a.explainQuery(tab) }).Tooltip(a.T("explain_tooltip"))
+			a.toolbarButton(c, icFormat, a.T("format"), false, func() { a.formatSQL(tab) }).Tooltip(a.T("format_tooltip"))
+		}
+
+		if conn != nil {
+			ui.Box(c).Width(1).Height(18).Background(t.Border).Shrink(0)
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				a.statusDot(c, conn, 7)
+				ui.Text(c, conn.cfg.Name).FontSize(12).TextColor(t.TextMuted).SingleLine()
+				ui.Text(c, databaseKindOf(conn.cfg).Label()).FontSize(11).TextColor(t.TextMuted).Opacity(0.75).SingleLine()
+			})
+		}
+		ui.Spacer(c)
+		a.iconButton(c, icFolder, a.T("open_sql_tooltip"), func() { a.promptOpenSQLFile() }).Tooltip(a.T("open_sql_tooltip"))
+		saveEnabled := false
+		if q.filePath == "" {
+			saveEnabled = strings.TrimSpace(q.ed.Buffer.String()) != ""
+		} else {
+			saveEnabled = q.ed.Buffer.Modified()
+		}
+		saveBtn := a.iconButton(c, icSave, a.T("save_sql_tooltip"), func() { a.saveQueryTab(tab, false) }).Tooltip(a.T("save_sql_tooltip"))
+		saveBtn.Disabled(!saveEnabled)
+		if q.exec != nil && !q.running {
+			summary := a.execSummary(q.exec)
+			if q.explainPlan {
+				summary = a.T("explain_plan") + " · " + summary
+			}
+			ui.Text(c, summary).FontSize(12).TextColor(t.TextMuted).SingleLine()
+		}
+	})
+
+	ed := func() {
+		box := ui.Column(c).FillHeight().Children(func() {
+			q.ed.Placeholder = a.T("editor_placeholder")
+			q.ed.Label = "SQL editor"
+			view := editor.View(c, q.ed).Grow(1).FillWidth()
+			if q.focusEditor {
+				view.AutoFocus()
+				q.focusEditor = false
+			}
+		})
+		_ = box
+	}
+	split := ui.SplitVerticalPercent(c, &a.resultPct, ed, func() {
+		a.queryResults(c, tab)
+	}).Grow(1)
+	if split.Changed() {
+		a.persistSettings()
+	}
+}
+
+// toolbarButton builds a small icon+label button for toolbars.
+func (a *App) toolbarButton(c *ui.Context, ic *ui.SVG, label string, primary bool, action func()) ui.Element {
+	var btn ui.Element
+	if primary {
+		btn = ui.PrimaryButton(c, "").Padding(4, 12).Height(28).Label(label)
+	} else {
+		btn = ui.Button(c, "").Padding(4, 10).Height(28).Label(label)
+	}
+	btn.Children(func() {
+		ui.Icon(c, ic).Size(13, 13)
+		ui.Text(c, label).FontSize(12.5).FontWeight(500).SingleLine()
+	})
+	if btn.Clicked() && action != nil {
+		action()
+	}
+	return btn
+}
+
+// execSummary describes an execution in one line for the toolbar.
+func (a *App) execSummary(res *database.ExecResult) string {
+	if res.Err != nil {
+		return a.T("query_error")
+	}
+	rowsets := res.Rowsets()
+	if len(rowsets) > 0 {
+		s := res.Results[rowsets[len(rowsets)-1]]
+		label := a.rowsLabel(len(s.Rows))
+		if s.Truncated {
+			label += " · " + a.T("result_truncated")
+		}
+		if len(res.Results) > 1 {
+			return a.Tf("statement_summary", len(res.Results), label+" · "+formatDuration(res.Elapsed))
+		}
+		return label + " · " + formatDuration(s.Duration)
+	}
+	var n int64
+	for _, s := range res.Results {
+		n += s.RowsAffected
+	}
+	if len(res.Results) > 1 {
+		return a.Tf("statement_summary", len(res.Results), formatDuration(res.Elapsed))
+	}
+	return a.Tf("result_affected_total", n) + " · " + formatDuration(res.Elapsed)
+}
+
+func containsInt(xs []int, v int) bool {
+	for _, x := range xs {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+// emptyResults draws the placeholder before the first run.
+func (a *App) emptyResults(c *ui.Context) {
+	t := c.Theme()
+	ui.Column(c).Grow(1).FillWidth().Center().Gap(8).Padding(24).Children(func() {
+		ui.Icon(c, icSparkles).Size(26, 26).TextColor(t.TextMuted).Opacity(0.7)
+		ui.Text(c, a.T("results_empty_title")).FontSize(14).FontWeight(600)
+		ui.Text(c, a.T("results_empty_body")).FontSize(12.5).TextColor(t.TextMuted).TextAlign(ui.Center).MaxWidth(420)
+	})
+}
+
+// queryResults draws the lower pane of a query tab.
+func (a *App) queryResults(c *ui.Context, tab *Tab) {
+	q := tab.Query
+	t := c.Theme()
+	col := ui.Column(c).Fill().Background(t.Background)
+	col.Children(func() {
+		if q.running {
+			ui.Column(c).Grow(1).Center().Gap(10).Children(func() {
+				ui.Spinner(c).Size(22, 22)
+				ui.Text(c, a.T("running")).FontSize(13).TextColor(t.TextMuted)
+			})
+			return
+		}
+		if q.exec == nil {
+			a.emptyResults(c)
+			return
+		}
+		results := q.exec.Results
+		if len(results) == 0 {
+			ui.Column(c).Grow(1).Center().Children(func() {
+				ui.Text(c, a.T("nothing_to_run")).FontSize(13).TextColor(t.TextMuted)
+			})
+			return
+		}
+
+		rowsets := q.exec.Rowsets()
+
+		// A failed statement with no earlier result sets to show: render the
+		// error on its own.
+		if q.exec.Err != nil && len(rowsets) == 0 {
+			q.resultIdx = -2
+			a.queryErrorPane(c, q.exec, len(results)-1)
+			return
+		}
+
+		if len(rowsets) == 0 {
+			// Statements that returned no rows: summary list.
+			ui.Scroll(c).Grow(1).Padding(14, 16).Gap(10).Children(func() {
+				for i, r := range results {
+					a.execSummaryRow(c, i, len(results), r)
+				}
+			})
+			return
+		}
+
+		// When a later statement failed, the results that did run stay
+		// available next to an Error tab, which is selected first.
+		hasErr := q.exec.Err != nil
+		if hasErr && q.resultIdx == -1 {
+			q.resultIdx = -2
+		}
+		if q.resultIdx != -2 && !containsInt(rowsets, q.resultIdx) {
+			q.resultIdx = rowsets[len(rowsets)-1]
+		}
+		if !hasErr && q.resultIdx == -2 {
+			q.resultIdx = rowsets[len(rowsets)-1]
+		}
+
+		head := ui.Row(c).Shrink(0).Height(38).Padding(0, 10).Gap(8).AlignItems(ui.Center).
+			BorderWidth(0, 0, 1, 0).BorderColor(t.Border)
+		head.Children(func() {
+			if len(rowsets) > 1 || hasErr {
+				tabs := len(rowsets)
+				if hasErr {
+					tabs++
+				}
+				idx := 0
+				if q.resultIdx == -2 {
+					idx = len(rowsets)
+				} else {
+					for i, ri := range rowsets {
+						if ri == q.resultIdx {
+							idx = i
+						}
+					}
+				}
+				labels := make([]string, tabs)
+				for i := range rowsets {
+					labels[i] = a.Tf("result_set", i+1)
+				}
+				if hasErr {
+					labels[len(rowsets)] = a.T("error_tab")
+				}
+				before := idx
+				ui.Segmented(c, &idx, labels...)
+				if idx != before && idx >= 0 && idx < tabs {
+					if idx == len(rowsets) {
+						q.resultIdx = -2
+					} else {
+						q.resultIdx = rowsets[idx]
+					}
+				}
+			}
+			if q.resultIdx == -2 {
+				a.queryErrorHeader(c, q.exec, len(results)-1)
+				ui.Spacer(c)
+				return
+			}
+			cur := results[q.resultIdx]
+			if q.explainPlan {
+				ui.Text(c, a.T("explain_plan")).FontSize(10.5).FontWeight(700).TextColor(t.Accent).
+					Background(t.Accent.Alpha(0.13)).Padding(2, 7).Radius(4)
+			}
+			label := a.rowsLabel(len(cur.Rows))
+			if cur.Truncated {
+				label += " · " + a.T("result_truncated")
+			}
+			ui.Text(c, label).FontSize(12).FontWeight(550)
+			ui.Text(c, "· "+formatDuration(cur.Duration)).FontSize(12).TextColor(t.TextMuted)
+			ui.Spacer(c)
+			copyBtn := ui.Button(c, "").Padding(4, 9).Height(26).Label(a.T("copy_tsv")).Tooltip(a.T("copy_tsv"))
+			copyBtn.Children(func() {
+				ui.Icon(c, icCopy).Size(13, 13).TextColor(t.TextMuted)
+				ui.Text(c, a.T("copy_tsv")).FontSize(12).TextColor(t.TextMuted).SingleLine()
+			})
+			if copyBtn.Clicked() {
+				if txt := q.grid.clipboardTSV(); txt != "" {
+					c.WriteClipboard(txt)
+					a.notify(a.T("result_copied"))
+				}
+			}
+			ui.MenuButton(c, a.T("export"), func(m *ui.Menu) {
+				if m.Item(a.T("export_csv")).Chosen() {
+					a.exportResultAsync(tab.ID, q.resultIdx, "csv")
+				}
+				if m.Item(a.T("export_json")).Chosen() {
+					a.exportResultAsync(tab.ID, q.resultIdx, "json")
+				}
+			}).FontSize(12).Height(26).Padding(3, 9)
+		})
+		if q.resultIdx == -2 {
+			a.queryErrorDetails(c, q.exec, len(results)-1)
+			return
+		}
+		cur := results[q.resultIdx]
+		if q.gridFor != &results[q.resultIdx] {
+			q.grid.prepare(&database.ResultSet{Columns: cur.Columns, Rows: cur.Rows}, 1)
+			q.gridFor = &results[q.resultIdx]
+		}
+		a.gridView(c, &q.grid, gridOpts{emptyText: a.T("no_rows")}).Grow(1)
+	})
+}
+
+// queryErrorPane draws the error of a failed execution with its own header
+// band, used when no result set is available.
+func (a *App) queryErrorPane(c *ui.Context, res *database.ExecResult, fail int) {
+	t := c.Theme()
+	head := ui.Row(c).Shrink(0).Padding(6, 12).Gap(8).AlignItems(ui.Center).
+		Background(t.Danger.Alpha(0.10)).BorderWidth(0, 0, 1, 0).BorderColor(t.Border)
+	head.Children(func() {
+		a.queryErrorHeader(c, res, fail)
+	})
+	a.queryErrorDetails(c, res, fail)
+}
+
+// queryErrorHeader draws the icon, title and duration of a failed statement.
+func (a *App) queryErrorHeader(c *ui.Context, res *database.ExecResult, fail int) {
+	t := c.Theme()
+	r := res.Results[fail]
+	title := a.T("query_error")
+	if res.Cancelled {
+		title = a.T("query_cancelled")
+	} else if fail > 0 {
+		title = a.Tf("statement_error", fail+1)
+	}
+	ui.Icon(c, icAlert).Size(14, 14).TextColor(t.Danger)
+	ui.Text(c, title).FontSize(12.5).FontWeight(600).TextColor(t.Danger).SingleLine()
+	ui.Spacer(c)
+	ui.Text(c, formatDuration(r.Duration)).FontSize(11.5).TextColor(t.TextMuted)
+}
+
+// queryErrorDetails draws the error message and the statement that failed.
+func (a *App) queryErrorDetails(c *ui.Context, res *database.ExecResult, fail int) {
+	t := c.Theme()
+	r := res.Results[fail]
+	ui.Scroll(c).Grow(1).Padding(14, 16).Gap(10).Children(func() {
+		msg := ""
+		if r.Err != nil {
+			msg = r.Err.Error()
+		}
+		ui.Text(c, msg).Font("monospace").FontSize(12.5).TextColor(t.Danger).Selectable()
+		if len(res.Results) > 1 || strings.Contains(r.SQL, "\n") {
+			ui.Text(c, a.T("failed_statement")).FontSize(11.5).TextColor(t.TextMuted).PaddingTop(4)
+			ui.Text(c, r.SQL).Font("monospace").FontSize(12).TextColor(t.TextMuted).Selectable().
+				Padding(8, 10).Radius(6).Background(t.Surface)
+		}
+	})
+}
+
+// execSummaryRow draws one statement that did not return rows.
+func (a *App) execSummaryRow(c *ui.Context, i, total int, r database.StatementResult) {
+	t := c.Theme()
+	row := ui.Row(c).Gap(10).AlignItems(ui.Center)
+	row.Children(func() {
+		ui.Icon(c, icCheck).Size(14, 14).TextColor(t.Success).Shrink(0)
+		text := a.T("result_ok")
+		if r.RowsAffected > 0 {
+			if r.LastInsertID > 0 {
+				text = a.Tf("result_insert_id", r.RowsAffected, r.LastInsertID)
+			} else {
+				text = a.Tf("result_affected", r.RowsAffected)
+			}
+		}
+		ui.Text(c, text).FontSize(12.5).FontWeight(500).SingleLine()
+		if total > 1 {
+			ui.Text(c, a.Tf("result_statement", i+1)).FontSize(11.5).TextColor(t.TextMuted)
+		}
+		ui.Spacer(c)
+		ui.Text(c, formatDuration(r.Duration)).FontSize(11.5).TextColor(t.TextMuted)
+	})
+	if len(r.SQL) > 0 {
+		ui.Text(c, r.SQL).Font("monospace").FontSize(11.5).TextColor(t.TextMuted).SingleLine().PaddingStart(24)
+	}
+}
+
+// runActiveQuery runs the SQL of the active query tab.
+func (a *App) runActiveQuery() {
+	tab := a.activeTabRef()
+	if tab == nil {
+		return
+	}
+	switch tab.Kind {
+	case tabQuery:
+		a.runQuery(tab)
+	case tabRedisConsole:
+		if tab.RedisCmd != nil {
+			a.runRedisConsole(tab, tab.RedisCmd.text)
+		}
+	}
+}
+
+// runQuery runs the selected SQL, or the whole editor when nothing is
+// selected.
+func (a *App) runQuery(tab *Tab) {
+	if tab == nil || tab.Query == nil {
+		return
+	}
+	q := tab.Query
+	if q.running {
+		return
+	}
+	script := strings.TrimSpace(q.ed.SelectedText())
+	if script == "" {
+		script = strings.TrimSpace(q.ed.Buffer.String())
+	}
+	if script == "" {
+		a.notify(a.T("nothing_to_run"))
+		return
+	}
+	a.runScript(tab, script)
+}
+
+// runCurrentQuery runs the statement under the caret (or the selection when
+// there is one).
+func (a *App) runCurrentQuery(tab *Tab) {
+	if tab == nil || tab.Query == nil {
+		return
+	}
+	q := tab.Query
+	if q.running {
+		return
+	}
+	if sel := strings.TrimSpace(q.ed.SelectedText()); sel != "" {
+		a.runScript(tab, sel)
+		return
+	}
+	conn := a.conns[q.connID]
+	if conn == nil {
+		a.notify(a.T("connection_not_ready"))
+		return
+	}
+	script := q.ed.Buffer.String()
+	span, ok := sqlutil.StatementAt(script, q.ed.Cursor(), dialectOf(conn.cfg))
+	if !ok {
+		a.notify(a.T("no_statement_at_cursor"))
+		return
+	}
+	a.runScript(tab, span.Text)
+}
+
+// formatSQL pretty-prints the selected SQL, or the whole editor when there
+// is no selection, as a single undoable edit.
+func (a *App) formatSQL(tab *Tab) {
+	if tab == nil || tab.Query == nil {
+		return
+	}
+	q := tab.Query
+	d := sqlutil.Postgres
+	if conn := a.conns[q.connID]; conn != nil {
+		d = dialectOf(conn.cfg)
+	}
+	sel := q.ed.Selection()
+	if !sel.Empty() {
+		start, end := sel.Start(), sel.End()
+		src := q.ed.Buffer.Slice(start, end)
+		out := sqlutil.Format(src, d)
+		if strings.TrimSpace(out) == "" || out == src {
+			a.notify(a.T("format_no_change"))
+			return
+		}
+		q.ed.Buffer.Edit(editor.Edit{Start: start, End: end, Text: strings.TrimRight(out, "\n")})
+		a.notify(a.T("sql_formatted"))
+		return
+	}
+	src := q.ed.Buffer.String()
+	out := sqlutil.Format(src, d)
+	if strings.TrimSpace(out) == "" || strings.TrimSpace(out) == strings.TrimSpace(src) {
+		a.notify(a.T("format_no_change"))
+		return
+	}
+	q.ed.Buffer.Edit(editor.Edit{Start: 0, End: q.ed.Buffer.Len(), Text: out})
+	a.notify(a.T("sql_formatted"))
+}
+
+func (a *App) formatActiveQuery() {
+	if tab := a.activeTabRef(); tab != nil && tab.Kind == tabQuery {
+		a.formatSQL(tab)
+	}
+}
+
+func (a *App) runCurrentQueryInActive() {
+	if tab := a.activeTabRef(); tab != nil && tab.Kind == tabQuery {
+		a.runCurrentQuery(tab)
+	}
+}
+
+// runScript runs script on the tab's connection after the connection check
+// and the destructive-statement confirmation.
+func (a *App) runScript(tab *Tab, script string) {
+	if tab == nil || tab.Query == nil {
+		return
+	}
+	q := tab.Query
+	if q.running {
+		return
+	}
+	conn := a.conns[q.connID]
+	if conn == nil || conn.status != ConnReady || conn.sess == nil {
+		if conn != nil && (conn.status == ConnIdle || conn.status == ConnError) {
+			a.connect(conn)
+		}
+		a.notify(a.T("connection_not_ready"))
+		return
+	}
+	script = strings.TrimSpace(script)
+	if script == "" {
+		a.notify(a.T("nothing_to_run"))
+		return
+	}
+	if risky := destructiveStatement(script, dialectOf(conn.cfg)); risky != "" && !a.skipDestructive {
+		tabID := tab.ID
+		a.confirm = &Confirm{
+			Title:       a.T("destructive_title"),
+			Body:        a.Tf("destructive_body", risky),
+			Buttons:     []string{a.T("cancel"), a.T("run_anyway")},
+			Destructive: true,
+			OnConfirm: func() {
+				if t2 := a.findTab(tabID); t2 != nil && t2.Query != nil {
+					a.executeQuery(t2, script)
+				}
+			},
+		}
+		return
+	}
+	a.executeQuery(tab, script)
+}
+
+// explainQuery asks the server for the execution plan of the first statement
+// in the selection (or the whole editor) without running it.
+func (a *App) explainQuery(tab *Tab) {
+	if tab == nil || tab.Query == nil {
+		return
+	}
+	q := tab.Query
+	if q.running {
+		return
+	}
+	conn := a.conns[q.connID]
+	if conn == nil || conn.status != ConnReady || conn.sess == nil {
+		if conn != nil && (conn.status == ConnIdle || conn.status == ConnError) {
+			a.connect(conn)
+		}
+		a.notify(a.T("connection_not_ready"))
+		return
+	}
+	script := strings.TrimSpace(q.ed.SelectedText())
+	if script == "" {
+		script = strings.TrimSpace(q.ed.Buffer.String())
+	}
+	if script == "" {
+		a.notify(a.T("nothing_to_run"))
+		return
+	}
+	stmts := sqlutil.Split(script, dialectOf(conn.cfg))
+	if len(stmts) == 0 {
+		a.notify(a.T("nothing_to_run"))
+		return
+	}
+	explainSQL := conn.sess.ExplainSQL(stmts[0])
+	sess := conn.sess
+	q.seq++
+	seq := q.seq
+	q.running = true
+	q.resultIdx = -1
+	ctx, cancel := context.WithCancel(context.Background())
+	q.cancel = cancel
+	tabID := tab.ID
+	a.runAsync(func() {
+		res := sess.Execute(ctx, explainSQL, database.DefaultMaxRows)
+		cancel()
+		a.post(func() {
+			t2 := a.findTab(tabID)
+			if t2 == nil || t2.Query == nil || t2.Query.seq != seq {
+				return
+			}
+			q2 := t2.Query
+			q2.running = false
+			q2.cancel = nil
+			q2.exec = &res
+			q2.explainPlan = res.Err == nil
+			q2.grid.prepare(nil, 0)
+			q2.gridFor = nil
+			rowsets := res.Rowsets()
+			if len(rowsets) > 0 {
+				q2.resultIdx = rowsets[len(rowsets)-1]
+			} else {
+				q2.resultIdx = -1
+			}
+			a.invalidate()
+		})
+	})
+}
+
+// destructiveStatement returns a short preview of the first statement that
+// DROP/TRUNCATEs, or changes rows without a WHERE clause. It returns "" when
+// the script is safe.
+func destructiveStatement(script string, d sqlutil.Dialect) string {
+	for _, stmt := range sqlutil.Split(script, d) {
+		info := sqlutil.Analyze(stmt, d)
+		if info.Destructive {
+			return oneLine(stmt, 90)
+		}
+	}
+	return ""
+}
+
+func oneLine(s string, max int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > max {
+		runes := []rune(s)
+		if len(runes) > max {
+			s = string(runes[:max]) + "…"
+		}
+	}
+	return s
+}
+
+// executeQuery sends script to the session in the background.
+func (a *App) executeQuery(tab *Tab, script string) {
+	q := tab.Query
+	if q == nil || q.running {
+		return
+	}
+	conn := a.conns[q.connID]
+	if conn == nil || conn.sess == nil {
+		a.notify(a.T("connection_not_ready"))
+		return
+	}
+	sess := conn.sess
+	q.seq++
+	seq := q.seq
+	q.running = true
+	q.resultIdx = -1
+	ctx, cancel := context.WithCancel(context.Background())
+	q.cancel = cancel
+	tabID := tab.ID
+	connID := q.connID
+	a.runAsync(func() {
+		res := sess.Execute(ctx, script, database.DefaultMaxRows)
+		cancel()
+		a.post(func() {
+			t2 := a.findTab(tabID)
+			if t2 == nil || t2.Query == nil || t2.Query.seq != seq {
+				return
+			}
+			q2 := t2.Query
+			q2.running = false
+			q2.cancel = nil
+			q2.exec = &res
+			q2.explainPlan = false
+			q2.grid.prepare(nil, 0)
+			q2.gridFor = nil
+			rowsets := res.Rowsets()
+			switch {
+			case res.Err != nil && len(rowsets) > 0:
+				// Keep earlier results visible behind an Error tab.
+				q2.resultIdx = -2
+			case len(rowsets) > 0:
+				q2.resultIdx = rowsets[len(rowsets)-1]
+			default:
+				q2.resultIdx = -1
+			}
+			connName := ""
+			if c := a.conns[connID]; c != nil {
+				connName = c.cfg.Name
+			}
+			entry := store.HistoryEntry{
+				ConnectionID:   connID,
+				ConnectionName: connName,
+				SQL:            script,
+				Success:        res.Err == nil,
+				Rows:           historyRowCount(&res),
+				ElapsedMS:      res.Elapsed.Milliseconds(),
+				At:             time.Now(),
+			}
+			if res.Err != nil {
+				entry.Error = res.Err.Error()
+				if res.Cancelled {
+					entry.Error = "cancelled"
+				}
+			}
+			a.store.AddHistory(entry)
+			a.invalidate()
+		})
+	})
+}
+
+func historyRowCount(res *database.ExecResult) int64 {
+	rowsets := res.Rowsets()
+	if len(rowsets) > 0 {
+		return int64(len(res.Results[rowsets[len(rowsets)-1]].Rows))
+	}
+	var n int64
+	for _, s := range res.Results {
+		n += s.RowsAffected
+	}
+	return n
+}
+
+// stopQuery cancels the running query of a tab.
+func (a *App) stopQuery(q *QueryTab) {
+	if q != nil && q.cancel != nil {
+		q.cancel()
+	}
+}
+
+// formatRowsCols renders "N rows × M columns".
+func formatRowsCols(rows, cols int) string {
+	return fmt.Sprintf("%d × %d", rows, cols)
+}
