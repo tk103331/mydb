@@ -19,6 +19,8 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
+	_ "github.com/microsoft/go-mssqldb"
+	go_ora "github.com/sijms/go-ora/v2"
 	_ "modernc.org/sqlite"
 
 	"mydb/internal/sqlutil"
@@ -28,17 +30,21 @@ import (
 type Kind string
 
 const (
-	SQLite     Kind = "sqlite"
-	MySQL      Kind = "mysql"
-	MariaDB    Kind = "mariadb"
-	Postgres   Kind = "postgres"
-	ClickHouse Kind = "clickhouse"
-	MongoDB    Kind = "mongodb"
-	Redis      Kind = "redis"
+	SQLite      Kind = "sqlite"
+	MySQL       Kind = "mysql"
+	MariaDB     Kind = "mariadb"
+	Postgres    Kind = "postgres"
+	ClickHouse  Kind = "clickhouse"
+	SQLServer   Kind = "sqlserver"
+	Oracle      Kind = "oracle"
+	CockroachDB Kind = "cockroachdb"
+	TiDB        Kind = "tidb"
+	MongoDB     Kind = "mongodb"
+	Redis       Kind = "redis"
 )
 
 // AllKinds lists the engines in the order the UI offers them.
-var AllKinds = []Kind{SQLite, MySQL, MariaDB, Postgres, ClickHouse, MongoDB, Redis}
+var AllKinds = []Kind{SQLite, MySQL, MariaDB, Postgres, CockroachDB, SQLServer, Oracle, TiDB, ClickHouse, MongoDB, Redis}
 
 // ParseKind maps a stored string to a Kind, defaulting to SQLite.
 func ParseKind(s string) Kind {
@@ -51,6 +57,14 @@ func ParseKind(s string) Kind {
 		return Postgres
 	case ClickHouse, "ch":
 		return ClickHouse
+	case SQLServer, "mssql", "sql server", "microsoft sql server":
+		return SQLServer
+	case Oracle, "ora", "oracledb":
+		return Oracle
+	case CockroachDB, "cockroach", "crdb":
+		return CockroachDB
+	case TiDB:
+		return TiDB
 	case MongoDB, "mongo":
 		return MongoDB
 	case Redis:
@@ -71,6 +85,14 @@ func (k Kind) Label() string {
 		return "PostgreSQL"
 	case ClickHouse:
 		return "ClickHouse"
+	case SQLServer:
+		return "SQL Server"
+	case Oracle:
+		return "Oracle"
+	case CockroachDB:
+		return "CockroachDB"
+	case TiDB:
+		return "TiDB"
 	case MongoDB:
 		return "MongoDB"
 	case Redis:
@@ -91,6 +113,14 @@ func (k Kind) Short() string {
 		return "PG"
 	case ClickHouse:
 		return "CH"
+	case SQLServer:
+		return "MS"
+	case Oracle:
+		return "OR"
+	case CockroachDB:
+		return "CR"
+	case TiDB:
+		return "TI"
 	case MongoDB:
 		return "MO"
 	case Redis:
@@ -109,6 +139,14 @@ func (k Kind) DefaultPort() int {
 		return 5432
 	case ClickHouse:
 		return 9000
+	case SQLServer:
+		return 1433
+	case Oracle:
+		return 1521
+	case CockroachDB:
+		return 26257
+	case TiDB:
+		return 4000
 	case MongoDB:
 		return 27017
 	case Redis:
@@ -121,9 +159,11 @@ func (k Kind) DefaultPort() int {
 // Dialect is the SQL lexer for the engine.
 func (k Kind) Dialect() sqlutil.Dialect {
 	switch k {
-	case MySQL, MariaDB, ClickHouse:
+	case SQLServer:
+		return sqlutil.TSQL
+	case MySQL, MariaDB, ClickHouse, TiDB:
 		return sqlutil.MySQL
-	case Postgres:
+	case Postgres, Oracle, CockroachDB:
 		return sqlutil.Postgres
 	default:
 		return sqlutil.SQLite
@@ -132,7 +172,7 @@ func (k Kind) Dialect() sqlutil.Dialect {
 
 // DefaultSSLMode is the engine's default transport security mode.
 func (k Kind) DefaultSSLMode() string {
-	if k == MySQL || k == MariaDB {
+	if k == MySQL || k == MariaDB || k == TiDB {
 		return "preferred"
 	}
 	return "disable"
@@ -141,10 +181,14 @@ func (k Kind) DefaultSSLMode() string {
 // SSLModes lists the transport modes the connection dialog offers.
 func (k Kind) SSLModes() []string {
 	switch k {
-	case MySQL, MariaDB:
+	case MySQL, MariaDB, TiDB:
 		return []string{"preferred", "disable", "require", "skip-verify"}
-	case Postgres:
+	case Postgres, CockroachDB:
 		return []string{"disable", "prefer", "require", "verify-ca", "verify-full"}
+	case SQLServer:
+		return []string{"disable", "require", "verify-full"}
+	case Oracle:
+		return []string{"disable", "require", "verify-full"}
 	case ClickHouse, MongoDB, Redis:
 		return []string{"disable", "require", "skip-verify"}
 	}
@@ -153,8 +197,13 @@ func (k Kind) SSLModes() []string {
 
 // Placeholder is the engine's n-th (1-based) bind parameter marker.
 func (k Kind) Placeholder(n int) string {
-	if k == Postgres {
+	switch k {
+	case Postgres, CockroachDB:
 		return fmt.Sprintf("$%d", n)
+	case SQLServer:
+		return fmt.Sprintf("@p%d", n)
+	case Oracle:
+		return fmt.Sprintf(":%d", n)
 	}
 	return "?"
 }
@@ -225,8 +274,15 @@ func (c Config) normalized() Config {
 		}
 		return c
 	}
-	if c.Database == "" && c.Kind == Postgres {
+	switch {
+	case c.Database == "" && c.Kind == Postgres:
 		c.Database = "postgres"
+	case c.Database == "" && c.Kind == CockroachDB:
+		c.Database = "defaultdb"
+	case c.Database == "" && c.Kind == SQLServer:
+		c.Database = "master"
+	case c.Database == "" && c.Kind == Oracle:
+		c.Database = "FREEPDB1"
 	}
 	c.SSLMode = strings.TrimSpace(strings.ToLower(c.SSLMode))
 	if c.SSLMode == "" {
@@ -282,7 +338,7 @@ func DSN(cfg Config) (driver, dsn string, err error) {
 		}
 		u := url.URL{Scheme: "file", Path: p, RawQuery: q.Encode()}
 		return "sqlite", u.String(), nil
-	case MySQL, MariaDB:
+	case MySQL, MariaDB, TiDB:
 		mc := mysql.NewConfig()
 		mc.User = cfg.User
 		mc.Passwd = cfg.Password
@@ -307,7 +363,7 @@ func DSN(cfg Config) (driver, dsn string, err error) {
 			mc.TLSConfig = "preferred"
 		}
 		return "mysql", mc.FormatDSN(), nil
-	case Postgres:
+	case Postgres, CockroachDB:
 		u := url.URL{Scheme: "postgres", Host: net.JoinHostPort(cfg.Host, fmt.Sprint(cfg.Port)), Path: "/" + cfg.Database}
 		if cfg.User != "" {
 			u.User = url.UserPassword(cfg.User, cfg.Password)
@@ -325,6 +381,49 @@ func DSN(cfg Config) (driver, dsn string, err error) {
 		}
 		u.RawQuery = q.Encode()
 		return "pgx", u.String(), nil
+	case SQLServer:
+		u := url.URL{Scheme: "sqlserver", Host: net.JoinHostPort(cfg.Host, fmt.Sprint(cfg.Port))}
+		if cfg.User != "" {
+			u.User = url.UserPassword(cfg.User, cfg.Password)
+		}
+		q := url.Values{}
+		if cfg.Database != "" {
+			q.Set("database", cfg.Database)
+		}
+		switch cfg.SSLMode {
+		case "disable":
+			q.Set("encrypt", "disable")
+		case "require":
+			q.Set("encrypt", "true")
+			q.Set("TrustServerCertificate", "true")
+		case "verify-full":
+			q.Set("encrypt", "true")
+			q.Set("TrustServerCertificate", "false")
+		default:
+			q.Set("encrypt", "disable")
+		}
+		q.Set("dial timeout", "10")
+		for k, v := range ParseParams(cfg.Params) {
+			q.Set(k, v)
+		}
+		u.RawQuery = q.Encode()
+		return "sqlserver", u.String(), nil
+	case Oracle:
+		opts := map[string]string{}
+		for k, v := range ParseParams(cfg.Params) {
+			opts[k] = v
+		}
+		switch cfg.SSLMode {
+		case "require":
+			opts["SSL"] = "true"
+			opts["SSL VERIFY"] = "false"
+		case "verify-full":
+			opts["SSL"] = "true"
+			opts["SSL VERIFY"] = "true"
+		default:
+			opts["SSL"] = "false"
+		}
+		return "oracle", go_ora.BuildUrl(cfg.Host, cfg.Port, cfg.Database, cfg.User, cfg.Password, opts), nil
 	}
 	return "", "", fmt.Errorf("%s does not use a SQL DSN", cfg.Kind.Label())
 }
@@ -424,12 +523,18 @@ func (s *Session) Version(ctx context.Context) string {
 	switch s.kind {
 	case SQLite:
 		q, prefix = "SELECT sqlite_version()", "SQLite "
-	case MySQL, MariaDB:
+	case MySQL, MariaDB, TiDB:
 		q, prefix = "SELECT VERSION()", ""
 	case ClickHouse:
 		q, prefix = "SELECT version()", "ClickHouse "
 	case Postgres:
 		q, prefix = "SHOW server_version", "PostgreSQL "
+	case CockroachDB:
+		q, prefix = "SELECT version()", ""
+	case SQLServer:
+		q, prefix = "SELECT 'SQL Server ' + CAST(SERVERPROPERTY('ProductVersion') AS NVARCHAR(128)) + ' (' + CAST(SERVERPROPERTY('Edition') AS NVARCHAR(128)) + ')'", ""
+	case Oracle:
+		q, prefix = "SELECT banner FROM v$version WHERE ROWNUM = 1", ""
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()

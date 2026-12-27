@@ -180,7 +180,7 @@ func New(opts Options) (*App, error) {
 	}
 	version := opts.Version
 	if version == "" {
-		version = "0.2.0"
+		version = "0.3.0"
 	}
 	a := &App{
 		store:           st,
@@ -685,8 +685,17 @@ func (a *App) loadSchema(conn *Conn) {
 			c.namespaces = nss
 			c.treeGen++
 			c.outline.Generation = c.treeGen
-			if len(nss) == 1 && len(nss[0].Tables) > 0 {
-				c.outline.Open.Add(nsKey(nss[0].Name))
+			// Expand the tree when only one namespace has tables, including
+			// when the server lists empty system namespaces alongside it.
+			nonEmpty, only := 0, ""
+			for _, ns := range nss {
+				if len(ns.Tables) > 0 {
+					nonEmpty++
+					only = ns.Name
+				}
+			}
+			if nonEmpty == 1 {
+				c.outline.Open.Add(nsKey(only))
 			}
 			if !a.hasTabForConn(id) {
 				a.invalidate()

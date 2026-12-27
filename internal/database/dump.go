@@ -55,7 +55,7 @@ func (s *Session) DumpSQL(ctx context.Context, w io.Writer, opts DumpOptions) (D
 		return stats, errors.New("nothing to dump: enable schema, data or both")
 	}
 	switch s.kind {
-	case SQLite, MySQL, MariaDB, Postgres, ClickHouse:
+	case SQLite, MySQL, MariaDB, TiDB, Postgres, CockroachDB, SQLServer, Oracle, ClickHouse:
 	default:
 		return stats, fmt.Errorf("%s does not support SQL dumps", s.kind.Label())
 	}
@@ -88,7 +88,7 @@ func (s *Session) DumpSQL(ctx context.Context, w io.Writer, opts DumpOptions) (D
 	fmt.Fprintf(&b, "-- MyDB SQL dump\n-- Engine: %s\n-- Namespace: %s\n\n", s.kind.Label(), ns.Name)
 	if opts.IncludeData {
 		switch s.kind {
-		case MySQL, MariaDB:
+		case MySQL, MariaDB, TiDB:
 			b.WriteString("SET FOREIGN_KEY_CHECKS=0;\n\n")
 		case SQLite:
 			b.WriteString("PRAGMA foreign_keys=OFF;\n\n")
@@ -164,13 +164,13 @@ func (s *Session) DumpSQL(ctx context.Context, w io.Writer, opts DumpOptions) (D
 		}
 	}
 	if opts.IncludeSchema {
-		if err := s.dumpExtras(ctx, w, ns.Name, &stats); err != nil {
+		if err := s.dumpExtras(ctx, w, ns.Name, ns.Tables, &stats); err != nil {
 			return stats, err
 		}
 	}
 	if opts.IncludeData {
 		switch s.kind {
-		case MySQL, MariaDB:
+		case MySQL, MariaDB, TiDB:
 			if _, err := io.WriteString(w, "SET FOREIGN_KEY_CHECKS=1;\n"); err != nil {
 				return stats, err
 			}
@@ -187,8 +187,25 @@ func (s *Session) DumpSQL(ctx context.Context, w io.Writer, opts DumpOptions) (D
 // CREATE TABLE statement: sequences and functions (PostgreSQL), indexes,
 // triggers and functions, depending on the engine. Indexes already included
 // in a table's DDL (MySQL, MariaDB, ClickHouse) are not repeated.
-func (s *Session) dumpExtras(ctx context.Context, w io.Writer, ns string, stats *DumpStats) error {
+func (s *Session) dumpExtras(ctx context.Context, w io.Writer, ns string, tables []*Table, stats *DumpStats) error {
 	switch s.kind {
+	case SQLServer, Oracle, CockroachDB:
+		// Index definitions come from the catalog inspection; tables and
+		// views were already written above.
+		for _, t := range tables {
+			if t.IsView {
+				continue
+			}
+			for _, idx := range t.Indexes {
+				if idx.Definition == "" {
+					continue
+				}
+				if _, err := fmt.Fprintf(w, "--\n-- Index %s on %s\n--\n\n%s\n\n", idx.Name, t.Name, ensureSemicolon(idx.Definition)); err != nil {
+					return err
+				}
+				stats.Indexes++
+			}
+		}
 	case SQLite:
 		for _, item := range []struct {
 			typ, label string
@@ -328,7 +345,7 @@ func (s *Session) dumpExtras(ctx context.Context, w io.Writer, ns string, stats 
 			}
 			stats.Triggers++
 		}
-	case MySQL, MariaDB:
+	case MySQL, MariaDB, TiDB:
 		// Table indexes are already part of SHOW CREATE TABLE. Dump triggers
 		// from information_schema, wrapped in DELIMITER directives for the
 		// mysql command-line client when their bodies contain semicolons.
@@ -579,7 +596,7 @@ func (s *Session) dumpLiteral(raw any) string {
 	case float32:
 		return s.dumpLiteral(float64(x))
 	case bool:
-		if s.kind == Postgres {
+		if s.kind == Postgres || s.kind == CockroachDB {
 			if x {
 				return "TRUE"
 			}
@@ -591,12 +608,14 @@ func (s *Session) dumpLiteral(raw any) string {
 		return "0"
 	case time.Time:
 		switch s.kind {
-		case MySQL, MariaDB:
+		case MySQL, MariaDB, TiDB:
 			return s.quoteString(x.Format("2006-01-02 15:04:05.999999"))
-		case Postgres:
+		case Postgres, CockroachDB:
 			return s.quoteString(x.Format(time.RFC3339Nano))
 		case ClickHouse:
 			return s.quoteString(x.Format("2006-01-02 15:04:05"))
+		case SQLServer, Oracle:
+			return s.quoteString(x.Format("2006-01-02 15:04:05.999999999"))
 		default:
 			return s.quoteString(x.Format("2006-01-02 15:04:05.999999999Z07:00"))
 		}
@@ -609,10 +628,14 @@ func (s *Session) dumpLiteral(raw any) string {
 		}
 		hexStr := hex.EncodeToString(x)
 		switch s.kind {
-		case Postgres:
+		case Postgres, CockroachDB:
 			return `'\x` + hexStr + `'`
 		case ClickHouse:
 			return "unhex('" + hexStr + "')"
+		case Oracle:
+			return "hextoraw('" + hexStr + "')"
+		case SQLServer:
+			return "0x" + hexStr
 		default:
 			return "X'" + hexStr + "'"
 		}
@@ -629,7 +652,7 @@ func (s *Session) dumpLiteral(raw any) string {
 // control characters.
 func (s *Session) quoteString(text string) string {
 	switch s.kind {
-	case MySQL, MariaDB, ClickHouse:
+	case MySQL, MariaDB, TiDB, ClickHouse:
 		var b strings.Builder
 		b.Grow(len(text) + 2)
 		b.WriteByte('\'')
@@ -655,6 +678,8 @@ func (s *Session) quoteString(text string) string {
 		}
 		b.WriteByte('\'')
 		return b.String()
+	case SQLServer:
+		return "N'" + strings.ReplaceAll(text, "'", "''") + "'"
 	default:
 		return "'" + strings.ReplaceAll(text, "'", "''") + "'"
 	}

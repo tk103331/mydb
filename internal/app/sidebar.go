@@ -19,6 +19,14 @@ func kindColor(k database.Kind) ui.Color {
 		return ui.Hex("#4f46e5")
 	case database.ClickHouse:
 		return ui.Hex("#eab308")
+	case database.SQLServer:
+		return ui.Hex("#b91c1c")
+	case database.Oracle:
+		return ui.Hex("#ea580c")
+	case database.CockroachDB:
+		return ui.Hex("#7c3aed")
+	case database.TiDB:
+		return ui.Hex("#e11d48")
 	case database.MongoDB:
 		return ui.Hex("#10b981")
 	case database.Redis:

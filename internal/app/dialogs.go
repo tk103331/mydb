@@ -86,6 +86,14 @@ func kindFromLabel(label string) database.Kind {
 		return database.Postgres
 	case "ClickHouse":
 		return database.ClickHouse
+	case "SQL Server":
+		return database.SQLServer
+	case "Oracle":
+		return database.Oracle
+	case "CockroachDB":
+		return database.CockroachDB
+	case "TiDB":
+		return database.TiDB
 	case "MongoDB":
 		return database.MongoDB
 	case "Redis":
@@ -109,8 +117,15 @@ func (a *App) seedConnDialog(cfg store.Connection, editingID, password string) *
 	if kind == database.Postgres && strings.TrimSpace(cfg.Database) == "" {
 		cfg.Database = "postgres"
 	}
-	if kind == database.ClickHouse && strings.TrimSpace(cfg.Database) == "" {
+	switch {
+	case kind == database.ClickHouse && strings.TrimSpace(cfg.Database) == "":
 		cfg.Database = "default"
+	case kind == database.CockroachDB && strings.TrimSpace(cfg.Database) == "":
+		cfg.Database = "defaultdb"
+	case kind == database.SQLServer && strings.TrimSpace(cfg.Database) == "":
+		cfg.Database = "master"
+	case kind == database.Oracle && strings.TrimSpace(cfg.Database) == "":
+		cfg.Database = "FREEPDB1"
 	}
 	switch kind {
 	case database.Redis:
@@ -296,7 +311,7 @@ func (a *App) validateConn(dlg *ConnDialog) (store.Connection, string) {
 			return conn, a.T("conn_required_user")
 		}
 		conn.Database = strings.TrimSpace(conn.Database)
-		if kind == database.Postgres && conn.Database == "" {
+		if conn.Database == "" && (kind == database.Postgres || kind == database.CockroachDB || kind == database.SQLServer || kind == database.Oracle) {
 			return conn, a.T("conn_required_db")
 		}
 		if conn.SSLMode == "" {
@@ -579,7 +594,11 @@ func (a *App) connDialog(c *ui.Context) {
 				ui.Column(c).Gap(11).Children(func() {
 					formField(a.T("conn_type"), func() {
 						kindLabel := dlg.kindLabel
-						sel := ui.Select(c, &kindLabel, []string{"SQLite", "MySQL", "MariaDB", "PostgreSQL", "ClickHouse", "MongoDB", "Redis"}).Label(a.T("conn_type"))
+						var kindLabels []string
+						for _, k := range database.AllKinds {
+							kindLabels = append(kindLabels, k.Label())
+						}
+						sel := ui.Select(c, &kindLabel, kindLabels).Label(a.T("conn_type"))
 						if sel.Changed() && kindLabel != dlg.kindLabel {
 							oldKind := kindFromLabel(dlg.kindLabel)
 							newKind := kindFromLabel(kindLabel)
@@ -608,6 +627,15 @@ func (a *App) connDialog(c *ui.Context) {
 								}
 								if newKind == database.Postgres && strings.TrimSpace(dlg.conn.Database) == "" {
 									dlg.conn.Database = "postgres"
+								}
+								if newKind == database.CockroachDB && (strings.TrimSpace(dlg.conn.Database) == "" || oldKind == database.SQLite) {
+									dlg.conn.Database = "defaultdb"
+								}
+								if newKind == database.SQLServer && (strings.TrimSpace(dlg.conn.Database) == "" || oldKind == database.SQLite) {
+									dlg.conn.Database = "master"
+								}
+								if newKind == database.Oracle && (strings.TrimSpace(dlg.conn.Database) == "" || oldKind == database.SQLite) {
+									dlg.conn.Database = "FREEPDB1"
 								}
 							}
 							if newKind == database.Redis && dlg.conn.Params != "" {
@@ -688,6 +716,14 @@ func (a *App) connDialog(c *ui.Context) {
 									userPh = a.T("mongo_user_placeholder")
 								case database.ClickHouse:
 									userPh = "default"
+								case database.SQLServer:
+									userPh = "sa"
+								case database.Oracle:
+									userPh = "system"
+								case database.CockroachDB:
+									userPh = "root"
+								case database.TiDB:
+									userPh = "root"
 								}
 								ui.TextInput(c, &dlg.conn.User).Placeholder(userPh).Label(a.T("conn_user"))
 							})
@@ -704,6 +740,13 @@ func (a *App) connDialog(c *ui.Context) {
 						switch kind {
 						case database.Postgres:
 							ph = a.T("conn_database_placeholder_pg")
+						case database.CockroachDB:
+							ph = "defaultdb"
+						case database.SQLServer:
+							ph = "master"
+						case database.Oracle:
+							ph = "FREEPDB1"
+							dbLabel = a.T("conn_oracle_service")
 						case database.Redis:
 							ph = a.T("conn_redis_db_placeholder")
 							dbLabel = a.T("conn_redis_db")

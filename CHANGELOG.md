@@ -4,6 +4,37 @@ All notable changes to MyDB are documented in this file. The section of the
 current version is included in the release notes of updates built with
 `go tool mygo build`.
 
+## 0.3.0
+
+### New database engines
+
+- **SQL Server** (pure-Go `go-mssqldb`): schemas, tables, views, columns with
+  formatted types, identity and computed columns, primary keys, unique and
+  filtered indexes, `OFFSET … FETCH` paging, row edits, `SHOWPLAN_XML`
+  execution plans, table designer and SQL dumps.
+- **Oracle** (pure-Go `go-ora`): owner schemas, tables, views, columns with
+  length/precision, identity and virtual columns, primary keys, indexes,
+  `OFFSET … FETCH` paging, row edits, `EXPLAIN PLAN` / `DBMS_XPLAN` execution
+  plans, table designer and SQL dumps.
+- **CockroachDB** (PostgreSQL wire protocol): schemas, tables, views,
+  identity/serial columns, primary keys, secondary indexes, paging, row
+  edits, `EXPLAIN`, table designer and SQL dumps.
+- **TiDB** (MySQL wire protocol): full schema browser, editing, execution
+  plans, table designer and SQL dumps through the MySQL driver.
+
+All four engines support SSH tunnels, TLS/SSL modes, the SQL editor and
+connection dialog alongside the existing engines.
+
+### Release and tests
+
+- New live integration tests for SQL Server, Oracle, CockroachDB and TiDB
+  (database and browser UI), plus the scheduled/manual live workflow now
+  starts containers for all ten server engines.
+- Connection dialog defaults and validation for the new engines; namespaces
+  auto-expand when only one contains tables (for example TiDB with its
+  system databases).
+- Version 0.3.0.
+
 ## 0.2.0
 
 ### New database engine

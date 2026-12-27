@@ -4,14 +4,19 @@
 
 基于 [MyGo](https://github.com/egoist/mygo) 原生 UI 开发的轻量级跨平台数据库客户端，参考 [DBX](https://github.com/t8y2/dbx) 的产品形态与交互设计。单个纯 Go 二进制，无 cgo、无 WebView，界面由 MyGo 直接绘制在 GPU 上。
 
-支持 **SQLite、MySQL、MariaDB、PostgreSQL、ClickHouse、MongoDB 与 Redis**，并可为 MySQL、MariaDB、PostgreSQL、ClickHouse、MongoDB、Redis 连接启用 **SSH 隧道**。
+支持 **SQLite、MySQL、MariaDB、PostgreSQL、CockroachDB、SQL Server、Oracle、TiDB、ClickHouse、MongoDB 与 Redis**，并可为所有网络数据库启用 **SSH 隧道**。
 
 ![查询与结果](docs/screenshots/query-results.png)
 
 ## 功能
 
-- **七种数据库引擎** — SQLite、MySQL、MariaDB、PostgreSQL、ClickHouse、MongoDB 与 Redis。MariaDB 复用 MySQL 协议与元数据查询；MongoDB 提供文档浏览器（见下）；ClickHouse 通过原生协议连接，并有专门的结构浏览器，列出数据库、表、视图与主键列。新建、编辑、复制、删除连接，保存前可测试连接并显示服务器版本；SQLite 可直接选择已有文件或输入新路径自动创建。
-- **SSH 隧道** — 可在连接对话框中为 MySQL、MariaDB、PostgreSQL、ClickHouse、MongoDB、Redis 启用 SSH 隧道：填写跳板机地址/端口、用户名、密码，选择私钥文件（支持带口令的加密 OpenSSH 私钥），或使用 `ssh-agent`（`SSH_AUTH_SOCK`）中已加载的密钥。主机密钥会与 `~/.ssh/known_hosts` 及应用级 known_hosts 文件校验：首次连接会固定新主机密钥（TOFU），之后密钥变化会被当作中间人攻击拒绝。数据库流量经本地 127.0.0.1 监听端口通过 SSH 转发，断开连接时隧道随之关闭；「测试连接」也会经过隧道验证。SSH password与私钥口令和数据库 password 一样只保存在系统凭据存储中。
+- **十一种数据库引擎** — SQLite、MySQL、MariaDB、PostgreSQL、CockroachDB、SQL Server、Oracle、TiDB、ClickHouse、MongoDB 与 Redis。
+  - **SQL Server** 使用纯 Go 的 `go-mssqldb` 驱动：支持 Schema、表、视图、带格式化类型的列、identity 与计算列、主键、唯一/过滤索引、`OFFSET … FETCH` 分页、行编辑、`SHOWPLAN_XML` 执行计划、表设计器与 SQL 导出；SSL 模式映射到 `encrypt` / `TrustServerCertificate`。
+  - **Oracle** 使用纯 Go 的 `go-ora` 驱动：支持按 owner 划分的 Schema、表、视图、带长度/精度的列、identity 与虚拟列、主键、索引、`OFFSET … FETCH` 分页、行编辑、`EXPLAIN PLAN` + `DBMS_XPLAN` 执行计划、表设计器与 SQL 导出；SSL 模式映射到 `SSL` / `SSL VERIFY`。
+  - **CockroachDB** 通过 PostgreSQL 协议连接，使用独立的 `information_schema` / `pg_indexes` 结构读取，支持 identity/serial 识别、二级索引、分页、编辑、`EXPLAIN`、表设计器与 SQL 导出。
+  - **TiDB** 通过 MySQL 协议连接，复用 MySQL 结构浏览、数据编辑、执行计划、表设计器与 SQL 导出。
+  - MariaDB 复用 MySQL 协议与元数据查询；MongoDB 提供文档浏览器（见下）；ClickHouse 通过原生协议连接，并有专门的结构浏览器，列出数据库、表、视图与主键列。新建、编辑、复制、删除连接，保存前可测试连接并显示服务器版本；SQLite 可直接选择已有文件或输入新路径自动创建。
+- **SSH 隧道** — 可在连接对话框中为任意网络数据库（MySQL、MariaDB、PostgreSQL、CockroachDB、SQL Server、Oracle、TiDB、ClickHouse、MongoDB、Redis）启用 SSH 隧道：填写跳板机地址/端口、用户名、密码，选择私钥文件（支持带口令的加密 OpenSSH 私钥），或使用 `ssh-agent`（`SSH_AUTH_SOCK`）中已加载的密钥。主机密钥会与 `~/.ssh/known_hosts` 及应用级 known_hosts 文件校验：首次连接会固定新主机密钥（TOFU），之后密钥变化会被当作中间人攻击拒绝。数据库流量经本地 127.0.0.1 监听端口通过 SSH 转发，断开连接时隧道随之关闭；「测试连接」也会经过隧道验证。SSH password与私钥口令和数据库 password 一样只保存在系统凭据存储中。
 - **安全的凭据存储** — 连接信息保存在 `mydb.json`，密码不写入该文件，而是通过 `mygo.Secrets` 存入系统钥匙串（macOS Keychain / Windows Credential Manager / Linux Secret Service）；系统钥匙串不可用时回退到权限为 `0600` 的 `secrets.json`。
 - **数据库对象浏览** — 连接成功后后台加载数据库/Schema、表、视图、列、主键与索引；侧边栏支持按表名筛选、刷新、右键菜单（打开数据、在新标签中查询、复制名称）。
 - **SQL 编辑器** — 基于 MyGo 的代码编辑器（`ui/editor`），带 SQL 语法高亮、行号、多光标、撤销重做、查找替换与软换行；`⌘⏎` 一次执行多条语句（选中文本时只执行选中部分），`⌘⇧⏎` 只运行光标所在的单条语句——由区分数据库方言的词法分析器切分，字符串、注释、带引号的标识符以及 PostgreSQL 美元引用体中的分号不会被误拆；破坏性语句同样会先确认。查询工具栏的 **格式化 / Format**、`⌥⇧F` 或命令面板可格式化选中内容或整个编辑器（关键字大写、顶层子句各占一行、JOIN/ON 与 AND/OR 缩进、CREATE TABLE 每列一行），作为一次可撤销编辑，字符串、带引号标识符、注释与美元引用体保持原样。
@@ -20,10 +25,10 @@
 - **安全保护** — 对 `DROP`、`TRUNCATE` 以及没有 `WHERE` 的 `UPDATE`/`DELETE` 弹出确认对话框后再执行。
 - **查询历史** — 自动记录 SQL、连接、耗时、影响行数、成功/失败与错误信息（最多保留 200 条）；点击历史记录在新标签中打开，可复制或删除。
 - **复制与导出** — 表格支持单元格选择、`⌘C` 复制选中区域（TSV），右键复制单元格/整行，或 **Copy as INSERT / 复制为 INSERT** 把整行复制成按当前引擎字面量规则转义的 `INSERT INTO … VALUES (…);` 语句；查询结果可导出为 CSV 或 JSON（保留列顺序与数值/布尔/时间类型）；表数据工具栏的 **More** 菜单可把整张表（按当前筛选条件、按主键排序）导出为 CSV / JSON。
-- **SQL 导出 / 数据库转储** — 连接右键菜单或命令面板中的 **Export Database (SQL)… / 导出数据库 (SQL)…** 可将数据库/Schema 导出为包含结构与数据的 `.sql` 文件：依次写入 `CREATE TABLE`/`CREATE VIEW` 语句和分批的 `INSERT` 语句，流式写入磁盘，大表也不会占满内存；可选择要导出的库/Schema，以及包含结构、数据或两者。值按各引擎的字面量语法输出（MySQL 反斜杠转义、PostgreSQL 标准引号与 `\x` bytea、ClickHouse 转义、SQLite 十六进制 BLOB），并跳过生成列/计算列，保证可以重新导入。结构导出还包含独立索引与触发器（SQLite）、索引/触发器/函数/序列（PostgreSQL）以及触发器（MySQL/MariaDB）；导出对话框会显示当前正在写入的表和已导出行数，可随时取消。支持 SQLite、MySQL、MariaDB、PostgreSQL 与 ClickHouse。
+- **SQL 导出 / 数据库转储** — 连接右键菜单或命令面板中的 **Export Database (SQL)… / 导出数据库 (SQL)…** 可将数据库/Schema 导出为包含结构与数据的 `.sql` 文件：依次写入 `CREATE TABLE`/`CREATE VIEW` 语句和分批的 `INSERT` 语句，流式写入磁盘，大表也不会占满内存；可选择要导出的库/Schema，以及包含结构、数据或两者。值按各引擎的字面量语法输出（MySQL 反斜杠转义、PostgreSQL 标准引号与 `\x` bytea、ClickHouse 转义、SQLite 十六进制 BLOB），并跳过生成列/计算列，保证可以重新导入。结构导出还包含独立索引与触发器（SQLite）、索引/触发器/函数/序列（PostgreSQL）以及触发器（MySQL/MariaDB）；导出对话框会显示当前正在写入的表和已导出行数，可随时取消。支持 SQLite、MySQL、MariaDB、TiDB、PostgreSQL、CockroachDB、SQL Server、Oracle 与 ClickHouse。
 - **CSV / Excel 导入** — 表数据工具栏 **More → Import CSV / Excel**（或命令面板）把 CSV、TSV 或 Excel 工作簿（`.xlsx` / `.xlsm`，读取第一个工作表）导入当前表：CSV 自动识别逗号、制表符、分号分隔；Excel 支持共享字符串、内联字符串、数字与布尔值，显示工作表名；支持是否有表头、空值作为 `NULL`；每一列都可以在对话框中重新映射到目标列（表头不同、没有表头或 Excel 列名不一致时也能导入），忽略无关列；导入在单个事务中执行，任意一行失败会整体回滚并指出出错行号。
 - **表数据浏览与编辑** — 分页读取表数据（每页 50–1000 行），支持 `WHERE` 条件筛选与点击列头排序；对带主键的表可双击单元格编辑、新增行、批量删除选中行（按主键在事务中执行）。无主键的表与视图自动只读。
-- **表设计器** — 命名空间右键菜单或命令面板中的 **新建表…** 通过列清单生成 `CREATE TABLE` 语句：列名、各引擎常用类型建议、主键、自增、NOT NULL 与默认表达式。复合主键生成表级约束；SQLite 生成 `INTEGER PRIMARY KEY AUTOINCREMENT`，PostgreSQL 使用 identity 列，MySQL 使用 InnoDB，ClickHouse 使用 `ENGINE = MergeTree ORDER BY (主键列)`。校验错误或服务端错误留在对话框中，创建成功后自动刷新结构。
+- **表设计器** — 命名空间右键菜单或命令面板中的 **新建表…** 通过列清单生成 `CREATE TABLE` 语句：列名、各引擎常用类型建议、主键、自增、NOT NULL 与默认表达式。复合主键生成表级约束；SQLite 生成 `INTEGER PRIMARY KEY AUTOINCREMENT`，PostgreSQL / CockroachDB 使用 identity 列，MySQL / TiDB 使用 InnoDB，SQL Server 使用 `IDENTITY(1,1)`，Oracle 使用 identity 列，ClickHouse 使用 `ENGINE = MergeTree ORDER BY (主键列)`。校验错误或服务端错误留在对话框中，创建成功后自动刷新结构。
 - **表结构视图** — 列类型、可空、默认值、主键与自增标记；索引名称、唯一性与定义；建表/视图 DDL（SQLite 来自 `sqlite_master`，MySQL 使用 `SHOW CREATE TABLE`，PostgreSQL 由元数据生成或使用 `pg_get_viewdef`），可一键复制。
 - **Redis 键浏览器** — 连接后按通配符模式（如 `user:*`）扫描键，列出类型徽标与 TTL，支持分页「加载更多」。点击键打开专属标签页：
   - `string`：文本查看与编辑（保留原 TTL），二进制值只读显示；
@@ -39,7 +44,7 @@
   - 双击任意单元格或点击 **Edit / Add Document** 打开 JSON 编辑器新增或替换整份文档（新增时省略 `_id` 自动生成 ObjectId）；失败时错误留在对话框中；
   - 选中行后可批量删除（确认对话框）；**Indexes** 子视图列出索引名称、唯一性与键定义，可 **新建索引…**（如 `{"active": 1, "age": -1}` 创建唯一/复合索引）并确认后删除已有索引（`_id_` 不可删除）；`⌘R` 刷新文档、索引或重新运行管道；
   - **Aggregate / 聚合** 子视图以扩展 JSON 数组形式运行聚合管道（例如 `[{"$match": {"active": true}}, {"$group": {"_id": "$name", "n": {"$sum": 1}}}]`），用同一文档表格展示结果，最多返回 500 条文档。
-- **SQL 执行计划** — 查询工具栏的 **Explain / 执行计划** 按钮显示选区或编辑器中第一条语句的执行计划（SQLite 使用 `EXPLAIN QUERY PLAN`，PostgreSQL / MySQL / MariaDB / ClickHouse 使用 `EXPLAIN`），不会真正执行该语句，也不触发破坏性确认；结果以网格展示并带有「Execution plan」标记，普通运行后自动清除。
+- **SQL 执行计划** — 查询工具栏的 **Explain / 执行计划** 按钮显示选区或编辑器中第一条语句的执行计划（SQLite 使用 `EXPLAIN QUERY PLAN`；PostgreSQL / CockroachDB / MySQL / MariaDB / TiDB / ClickHouse 使用 `EXPLAIN`；SQL Server 使用 `SHOWPLAN_XML`；Oracle 使用 `EXPLAIN PLAN` 与 `DBMS_XPLAN.DISPLAY`），不会真正执行该语句，也不触发破坏性确认；结果以网格展示并带有「Execution plan」标记，普通运行后自动清除。
 - **表数据点击列头排序** — 数据工具栏下方表格点击任意列头按该列排序（再次点击切换升/降序，列头显示箭头）；排序由数据库 `ORDER BY` 执行，并以主键作为次级排序保证分页稳定，筛选后保持当前排序。
 - **Redis 命令控制台** — 侧边栏终端按钮、连接右键菜单或 `⌘T` 打开 Redis 命令标签：每行一条命令（支持引号参数、反斜杠转义与 `#` 注释），按 `⌘⏎` 批量执行并按 redis-cli 风格显示结果（数组/哈希编号、整数、错误标红）；`FLUSHALL` / `FLUSHDB` / `SHUTDOWN` / `SWAPDB` 等危险命令会先确认；可清空输出、复制输入。
 - **会话恢复** — 关闭应用时记住打开的标签：带内容的查询标签（未保存的 SQL 会恢复并继续标为未保存）、SQL 文件标签（与磁盘内容比较，有改动仍提示未保存）、表数据/结构标签、Redis 键标签以及 Redis 命令控制台输入，并恢复当前活动标签与新建标签编号；下次启动自动重连所选连接和活动标签所属连接，其余连接上的标签在连接打开后自动加载，未连接时显示「重试」而不是一直转圈。
@@ -139,6 +144,10 @@
 | --- | --- |
 | ![MongoDB 新建索引](docs/screenshots/mongo-new-index.png) | ![Redis Stream 添加条目](docs/screenshots/redis-stream-add.png) |
 
+| SQL Server 连接对话框 | 新建表设计器 |
+| --- | --- |
+| ![SQL Server 连接](docs/screenshots/sqlserver-connection.png) | ![新建表](docs/screenshots/new-table-dialog.png) |
+
 > 截图由测试通过 MyGo 的无头渲染器生成（1360×860，未启动窗口）。
 
 ## 与 DBX 的关系
@@ -148,7 +157,7 @@ DBX 是 Tauri 2 + Rust + Vue 3 的跨平台数据库工具，支持 100+ 数据�
 - 单个纯 Go 二进制、启动快、内存占用低、可交叉编译到 macOS / Windows / Linux；
 - 原生 Go 状态模型与 GPU 绘制的桌面界面，不需要 WebView、Node 或 Rust 工具链。
 
-当前范围覆盖七种引擎——SQLite、MySQL、MariaDB、PostgreSQL、ClickHouse、MongoDB 与 Redis——并提供 SSH 隧道、Redis 命令控制台与 SQL 导出。SQL Server、Oracle、DuckDB 等更多引擎、AI 助手、MCP、CLI 与插件系统尚未实现，可作为后续扩展方向。
+当前范围覆盖十一种引擎——SQLite、MySQL、MariaDB、PostgreSQL、CockroachDB、SQL Server、Oracle、TiDB、ClickHouse、MongoDB 与 Redis——并提供 SSH 隧道、Redis 命令控制台与 SQL 导出。DuckDB、Snowflake、Cassandra 等更多引擎、AI 助手、MCP、CLI 与插件系统尚未实现，可作为后续扩展方向。
 
 ## 环境要求
 
@@ -176,6 +185,10 @@ go tool mygo dev
 - **MongoDB**：填写主机、端口（默认 27017）、可选的用户名/password与默认数据库；可在「附加参数」中填写 `authSource=admin&replicaSet=rs0` 等 URI 参数，并按需选择 TLS（SSL mode）。连接后在左侧选择数据库并点击集合浏览文档。
 - **ClickHouse**：填写主机、原生协议端口（默认 9000，对应服务器的 `tcp_port`）、用户名（默认 `default`）、密码与数据库名（默认 `default`），并按需选择 TLS（SSL mode）。表数据浏览器为只读（不能编辑单元格、新增行或导入 CSV），增删改请使用 SQL 编辑器或查询标签；ClickHouse 连接同样支持 SSH 隧道，但不显示额外 URI 参数。
 - **Redis**：填写主机、端口（默认 6379）、可选的 ACL 用户名与密码、数据库编号（默认 `0`）以及是否使用 TLS（SSL mode）。连接后在左侧按模式筛选并点击键即可浏览。
+- **SQL Server**：填写主机、端口（默认 1433）、用户名（常见为 `sa`）、密码与数据库名（默认 `master`），并按需选择 TLS（SSL mode）。`dbo` 等 Schema 会作为命名空间显示，连接所选数据库决定浏览范围。
+- **Oracle**：填写主机、端口（默认 1521）、用户名、密码与服务名（例如 `FREEPDB1`，界面显示为「服务名」），并按需选择 TLS（SSL mode）。可访问的 Schema 会作为命名空间列出；当前用户自己的对象通常在用户名对应的大写命名空间下。
+- **CockroachDB**：填写主机、端口（默认 26257）、用户名（单机 insecure 模式为 `root`）、可选密码与数据库名（默认 `defaultdb`），SSL 模式与 PostgreSQL 风格一致。
+- **TiDB**：填写主机、端口（默认 4000）、用户名（本地默认 `root`，通常无密码）与可选数据库名；兼容 MySQL，`METRICS_SCHEMA` 等系统库会像其他系统库一样隐藏。
 
 ### 构建安装包
 
@@ -233,7 +246,7 @@ go tool mygo build -platform linux/amd64,linux/arm64
 ├── CHANGELOG.md               更新日志；当前版本小节随更新清单一同发布
 ├── .github/workflows/release.yml  标签驱动的 GitHub 发布：校验版本、构建、上传、发布
 ├── .github/workflows/ci.yml       格式检查、版本一致性、vet、单元测试、Linux/Windows 交叉编译
-├── .github/workflows/live.yml     定时/手动触发的六种数据库容器实机测试
+├── .github/workflows/live.yml     每周/手动触发的十种服务端数据库容器实机测试
 ├── scripts/                       check-version.sh 与 build-local.sh 辅助脚本
 ├── resources/icon.png         应用图标（1024×1024）
 ├── internal/
@@ -241,6 +254,9 @@ go tool mygo build -platform linux/amd64,linux/arm64
 │   ├── database/              数据库访问层
 │   │   ├── database.go        Kind/Config/DSN/Open/Inspect/Version，注册所有引擎
 │   │   ├── clickhouse.go      ClickHouse 打开连接与结构读取（system.tables/columns、主键）
+│   │   ├── sqlserver.go       SQL Server 系统目录读取、类型格式化与 DDL 生成
+│   │   ├── oracle.go          Oracle owner/表/列/索引读取与 DDL 生成
+│   │   ├── cockroach.go       CockroachDB information_schema 读取、索引解析与 DDL
 │   │   ├── create.go          表设计器的 CREATE TABLE 生成与列类型建议
 │   │   ├── dump.go            流式 SQL 导出（表、视图、额外对象、分批 INSERT）、进度与取消
 │   │   ├── query.go           Execute、Value 显示格式化、多结果集
@@ -251,6 +267,7 @@ go tool mygo build -platform linux/amd64,linux/arm64
 │   │   ├── mongo.go           MongoDB 会话：库/集合/索引、文档查询分页、插入/替换/删除
 │   │   ├── explain.go         SQL 执行计划语句生成（EXPLAIN / EXPLAIN QUERY PLAN）
 │   │   ├── clickhouse_live_test.go  需显式启用的 ClickHouse 实机集成测试
+│   │   ├── newengines_live_test.go  需显式启用的 SQL Server、Oracle、CockroachDB、TiDB 实机集成测试
 │   │   └── live_test.go       需显式启用的 PostgreSQL / MySQL / MariaDB / MongoDB / Redis 实机集成测试
 │   ├── tunnel/                SSH 隧道：password/私钥/口令认证、本地转发监听、direct-tcpip
 │   ├── xlsx/                  纯 Go 的 .xlsx 读取：zip + XML、共享/内联字符串、首工作表
@@ -285,7 +302,7 @@ go tool mygo build -platform linux/amd64,linux/arm64
 
 ### 设计要点
 
-- **纯 Go 驱动**：SQLite 使用 `modernc.org/sqlite`，MySQL/MariaDB 使用 `go-sql-driver/mysql`，PostgreSQL 使用 `pgx/v5/stdlib`，ClickHouse 通过原生协议使用 `ClickHouse/clickhouse-go/v2`，MongoDB 使用 `mongo-driver/v2`，Redis 使用 `redis/go-redis/v9`，因此 `GOOS=linux`、`GOOS=windows` 均可直接交叉编译。
+- **纯 Go 驱动**：SQLite 使用 `modernc.org/sqlite`，MySQL/MariaDB/TiDB 使用 `go-sql-driver/mysql`，PostgreSQL 使用 `pgx/v5/stdlib`，CockroachDB 通过 PostgreSQL 协议使用 `pgx`，SQL Server 使用 `microsoft/go-mssqldb`，Oracle 使用 `sijms/go-ora/v2`，ClickHouse 通过原生协议使用 `ClickHouse/clickhouse-go/v2`，MongoDB 使用 `mongo-go-driver`，Redis 使用 `redis/go-redis/v9`，因此 `GOOS=linux`、`GOOS=windows` 均可直接交叉编译。
 - **线程模型**：所有界面状态只在 UI 线程读写；连接、元数据读取、查询、Redis 扫描与写入、导入导出等耗时操作在后台 goroutine 中执行，完成后通过 `Window.Update` 回到 UI 线程更新状态并重绘。测试中可注入同步执行器，使流程确定可复现。
 - **结果集保护**：单条 SQL 语句默认最多保留 10,000 行并在界面标记截断；表数据使用 `LIMIT/OFFSET` 分页并有稳定主键排序；整表导出最多读取 100,000 行并提示截断；Redis 集合默认展示前 1,000 项并标记截断。
 - **参数化写入与事务**：单元格更新、插入、删除、CSV 批量导入均通过绑定参数执行，不拼接用户输入到 SQL 中；批量导入与删除在事务中完成。表筛选条件与 Redis 键匹配模式按用户输入作为原始条件执行，错误会显示并可重试。
@@ -305,11 +322,11 @@ GOOS=windows go build ./...
 ```
 
 - `internal/sqlutil`：SQL 拆分/`Spans`、光标所在语句定位（`StatementAt`）与语句分类/破坏性检测。
-- `internal/database`：SQLite 端到端集成测试、SQL 导出往返测试（生成列、BLOB、引号/换行/Unicode、只导出结构/只导出数据、索引/触发器、进度与取消、字面量与 `FormatInsert`）、建表 SQL 生成测试、DSN 构造测试、Redis 命令解析/Stream 字段解析单元测试；通过环境变量启用的 PostgreSQL、MySQL、MariaDB、ClickHouse、MongoDB、Redis 实机集成测试（覆盖元数据检查、DDL、分页筛选、增删改、批量事务回滚、执行计划、导出（含 PG/MySQL 额外对象）、Mongo 文档过滤/分页/替换/删除/索引/聚合/索引增删、键扫描/重命名、各 Redis 类型读写/Stream 增删、TTL 等）。
+- `internal/database`：SQLite 端到端集成测试、SQL 导出往返测试（生成列、BLOB、引号/换行/Unicode、只导出结构/只导出数据、索引/触发器、进度与取消、字面量与 `FormatInsert`）、建表 SQL 生成测试、DSN 构造测试、Redis 命令解析/Stream 字段解析单元测试；通过环境变量启用的 PostgreSQL、MySQL、MariaDB、ClickHouse、SQL Server、Oracle、CockroachDB、TiDB、MongoDB、Redis 实机集成测试（覆盖元数据检查、DDL、分页筛选、增删改、批量事务回滚、执行计划、导出（含 PG/MySQL 额外对象）、Mongo 文档过滤/分页/替换/删除/索引/聚合/索引增删、键扫描/重命名、各 Redis 类型读写/Stream 增删、TTL 等）。
 - `internal/tunnel`：使用进程内 SSH 测试服务器与 TCP 回显服务验证 password认证、未加密/加密私钥认证、并发转发、关闭清理、目标不可达与各类错误路径。
 - `internal/xlsx`：`.xlsx` 解析单元测试（共享字符串、内联/富文本、布尔值、稀疏单元格与空行裁剪、工作表关系定位、损坏文件错误）。
 - `internal/store`：配置文件持久化、数据库/SSH 密码与私钥口令不落盘、钥匙串接口、历史裁剪、会话标签持久化、设置持久化、损坏文件备份。
-- `internal/app`：使用 MyGo `ui.Tester` 无头驱动真实视图，覆盖连接点击、结构树点击打开表、分页与筛选、列头排序、单元格编辑、新增/删除行、结构视图与 DDL、执行计划（且不实际执行语句）、历史、命令面板、`⌘⏎` 运行、`⌘C` 复制、右键菜单、破坏性语句确认、中英文切换、SQL 文件打开/保存/脏关闭确认、CSV 导入与列映射、Excel 导入与错误提示、设置对话框（主题即时切换、设置持久化、默认分页、关闭破坏性确认后的行为）、Redis 键浏览与各类型编辑、SQL 会话恢复、SSH 校验与错误路径、SSH 隧道实机连接（需 `MYDB_TEST_REDIS`）、Redis 命令控制台（需 `MYDB_TEST_REDIS`）、MongoDB 校验、会话恢复与文档浏览器实机流程（需 `MYDB_TEST_MONGO`）、ClickHouse 连接校验与浏览器界面（需 `MYDB_TEST_CLICKHOUSE`）、运行光标所在语句、复制为 INSERT、SQL 导出对话框/进度/取消及导出文件恢复、多语句部分结果与 Error 标签、更新流程（发现新版本、已是最新、错误与重试、下载进度、安装失败、不可自动安装的版本、重启、自动检查状态栏提示、跳过版本、预发布开关、24 小时节流、持久化关闭、Markdown 说明、只读 GitHub 回退与语义化版本比较）、SQL 格式化（工具栏/快捷键/选区/撤销）、表设计器、SSH 主机密钥校验/TOFU/指纹不匹配与 `ssh-agent`、以及 Redis 键重命名与 Stream 编辑、MongoDB 聚合与索引管理实机流程（需 `MYDB_TEST_REDIS` / `MYDB_TEST_MONGO`）。
+- `internal/app`：使用 MyGo `ui.Tester` 无头驱动真实视图，覆盖连接点击、结构树点击打开表、分页与筛选、列头排序、单元格编辑、新增/删除行、结构视图与 DDL、执行计划（且不实际执行语句）、历史、命令面板、`⌘⏎` 运行、`⌘C` 复制、右键菜单、破坏性语句确认、中英文切换、SQL 文件打开/保存/脏关闭确认、CSV 导入与列映射、Excel 导入与错误提示、设置对话框（主题即时切换、设置持久化、默认分页、关闭破坏性确认后的行为）、Redis 键浏览与各类型编辑、SQL 会话恢复、SSH 校验与错误路径、SSH 隧道实机连接（需 `MYDB_TEST_REDIS`）、Redis 命令控制台（需 `MYDB_TEST_REDIS`）、MongoDB 校验、会话恢复与文档浏览器实机流程（需 `MYDB_TEST_MONGO`）、ClickHouse 连接校验与浏览器界面（需 `MYDB_TEST_CLICKHOUSE`）、运行光标所在语句、复制为 INSERT、SQL 导出对话框/进度/取消及导出文件恢复、多语句部分结果与 Error 标签、更新流程（发现新版本、已是最新、错误与重试、下载进度、安装失败、不可自动安装的版本、重启、自动检查状态栏提示、跳过版本、预发布开关、24 小时节流、持久化关闭、Markdown 说明、只读 GitHub 回退与语义化版本比较）、SQL 格式化（工具栏/快捷键/选区/撤销）、表设计器、SSH 主机密钥校验/TOFU/指纹不匹配与 `ssh-agent`、以及 Redis 键重命名与 Stream 编辑、MongoDB 聚合与索引管理实机流程（需 `MYDB_TEST_REDIS` / `MYDB_TEST_MONGO`）、以及 SQL Server / Oracle / CockroachDB / TiDB 连接参数校验与浏览器界面实机流程（分别需 `MYDB_TEST_SQLSERVER`、`MYDB_TEST_ORACLE`、`MYDB_TEST_COCKROACH`、`MYDB_TEST_TIDB`）。
 
 ### 实机集成测试（可选）
 
@@ -321,6 +338,10 @@ docker run -d --rm --name mydb-mysql-test -e MYSQL_ROOT_PASSWORD=password -e MYS
 docker run -d --rm --name mydb-mariadb-test -e MARIADB_ROOT_PASSWORD=password -e MARIADB_DATABASE=testdb -p 53307:3306 mariadb:11
 docker run -d --rm --name mydb-mongo-test -p 57017:27017 mongo:7
 docker run -d --rm --name mydb-clickhouse-test -e CLICKHOUSE_USER=testuser -e CLICKHOUSE_PASSWORD=chpw123 -e CLICKHOUSE_DB=default -p 59000:9000 -p 58123:8123 clickhouse/clickhouse-server:24.8
+docker run -d --rm --name mydb-cockroach-test -p 26257:26257 -p 58089:8080 cockroachdb/cockroach:latest start-single-node --insecure --listen-addr=:26257 --http-addr=:8080
+docker run -d --rm --name mydb-tidb-test -p 54000:4000 pingcap/tidb:v8.5.0 --store=unistore
+docker run -d --rm --name mydb-mssql-test -e ACCEPT_EULA=Y -e 'MSSQL_SA_PASSWORD=testpw1!' -e MSSQL_PID=Developer -p 51433:1433 mcr.microsoft.com/mssql/server:2022-latest
+docker run -d --rm --name mydb-oracle-test -e ORACLE_PASSWORD=testpw1 -e APP_USER=testuser -e APP_USER_PASSWORD=testpw1 -p 51521:1521 gvenzl/oracle-free:23-slim-faststart
 docker run -d --rm --name mydb-redis-test -p 56379:6379 redis:7-alpine
 
 MYDB_TEST_POSTGRES='postgres://testuser:password@127.0.0.1:55432/testdb?sslmode=disable' \
@@ -328,13 +349,17 @@ MYDB_TEST_MYSQL='mysql://root:password@127.0.0.1:53306/testdb' \
 MYDB_TEST_MARIADB='mysql://root:password@127.0.0.1:53307/testdb' \
 MYDB_TEST_MONGO='mongodb://127.0.0.1:57017/testdb' \
 MYDB_TEST_CLICKHOUSE='clickhouse://testuser:chpw123@127.0.0.1:59000/default' \
+MYDB_TEST_COCKROACH='postgres://root@127.0.0.1:26257/defaultdb?sslmode=disable' \
+MYDB_TEST_TIDB='mysql://root@127.0.0.1:54000/?sslmode=disable' \
+MYDB_TEST_SQLSERVER='sqlserver://sa:testpw1%21@127.0.0.1:51433/master?sslmode=disable' \
+MYDB_TEST_ORACLE='oracle://testuser:testpw1@127.0.0.1:51521/FREEPDB1?sslmode=disable' \
 MYDB_TEST_REDIS='redis://127.0.0.1:56379/9' \
 go test -p 1 -count=1 ./...
 ```
 
 > 实机测试会清空所连接 Redis URL 中指定的数据库（示例为 DB 9），请只指向专用测试实例。`-p 1` 让不同包的测试依次使用同一个 Redis 库，避免互相清空数据。
 >
-> 上述实机测试已在 PostgreSQL 16、MySQL 8.4、MariaDB 11、ClickHouse 24.8、MongoDB 7.0 与 Redis 7.4 容器实例上运行过（含通过进程内 SSH 服务器到 Redis 的隧道连接、Redis 命令控制台、键重命名与 Stream 编辑、MongoDB 文档浏览器/聚合/索引管理、ClickHouse 结构浏览与导出、含额外对象的 SQL 导出）。`.github/workflows/live.yml` 会每周及手动运行同一套实机测试。
+> 上述实机测试已在 PostgreSQL 16、MySQL 8.4、MariaDB 11、ClickHouse 24.8、SQL Server 2022、Oracle Database 23ai Free、CockroachDB（latest）、TiDB 8.5、MongoDB 7.0 与 Redis 7.4 容器实例上运行过（含新引擎的元数据读取、分页、编辑、执行计划、导出与浏览器界面测试）。`.github/workflows/live.yml` 会每周及手动运行同一套十种服务端容器的实机测试。
 
 生成文档截图：
 
@@ -347,12 +372,15 @@ go test -p 1 ./internal/app/ -count=1
 
 ## 已知限制与后续方向
 
-- 支持 SQLite、MySQL、MariaDB、PostgreSQL、ClickHouse、MongoDB、Redis；尚未支持 SQL Server、Oracle、DuckDB 等其他引擎。
+- 支持 SQLite、MySQL、MariaDB、PostgreSQL、CockroachDB、SQL Server、Oracle、TiDB、ClickHouse、MongoDB、Redis；尚未支持 DuckDB（需要 cgo）、Snowflake、Cassandra、SQLite 加密等其他引擎。
+- **SQL Server**：仅支持 SQL 登录（暂不支持 Windows 集成认证 / Azure AD / Entra），不切分 T-SQL `GO` 批处理，也不展示存储过程返回的多个结果集；导出包含表、视图、索引与数据，但不含外键、触发器、存储过程与序列。
+- **Oracle**：仅支持 `go-ora` 的服务名连接（暂不支持 TNS 别名、wallet 与 SYSDBA 模式）；标识符沿用 Oracle 系统目录的大写名称；导出包含表、视图、索引与数据（不含 PL/SQL、触发器、序列与授权）；执行计划依赖 `PLAN_TABLE` 与 `DBMS_XPLAN` 权限。
+- **CockroachDB / TiDB**：CockroachDB 导出不包含触发器、函数、序列与属主信息；TiDB 复用 MySQL 结构读取，MySQL 特有但 TiDB 未实现的功能不适用；TiDB 的 `METRICS_SCHEMA` 等系统库会被隐藏。
 - ClickHouse 的表数据浏览器为只读：不能编辑单元格、新增行，CSV/Excel 导入也不可用（仍可复制为 INSERT），增删改请使用 SQL 编辑器；ClickHouse 连接不接受额外 URI 参数。
 - 表设计器只支持新建表；修改/删除已有列、重命名表以及通过对话框管理索引尚未支持（请使用 SQL）。SQL 格式化是面向常见语句的排版工具，不是完整方言格式化器，也不会重排依附子句的注释。
 - SQL 导出包含表、视图、数据，以及独立索引与触发器（SQLite）、索引/函数/触发器/无归属序列（PostgreSQL）和触发器（MySQL/MariaDB）；不包含 MySQL/MariaDB 存储过程与事件、PostgreSQL 过程与聚合函数/归属序列、属主/授权、注释与跨库引用。导出为流式读取，没有跨表一致性快照，导出期间的并发写入不会被隔离。
 - MongoDB 浏览器面向日常文档浏览与 CRUD，以及原始聚合管道和单字段/复合索引增删：表格只展开顶层字段（嵌套值以扩展 JSON 显示），文档在整份 JSON 编辑器中修改，管道以 JSON 文本编辑；暂不支持可视化管道构建器、原始 mongosh 控制台、GridFS、分片/副本集拓扑管理。
-- 执行计划以表格展示数据库原始结果（SQLite `EXPLAIN QUERY PLAN` 或 PostgreSQL / MySQL / MariaDB / ClickHouse `EXPLAIN`）；暂不支持 `EXPLAIN ANALYZE` 或可视化计划树/字段血缘。
+- 执行计划以表格展示数据库原始结果（`EXPLAIN QUERY PLAN` 或 `EXPLAIN`、SQL Server `SHOWPLAN_XML`、Oracle `DBMS_XPLAN` 文本）；暂不支持 `EXPLAIN ANALYZE` 或可视化计划树/字段血缘。
 - Redis 仅支持单机连接（不支持 Cluster、Sentinel）；Stream 条目可添加和删除（Redis 字段本身不可修改），仅显示前 1,000 条；键列表按每次最多 500 个分批扫描。重命名会保留值与 TTL，并拒绝覆盖已存在的键（`RENAMENX`）。
 - SSH 隧道支持密码、OpenSSH 私钥、ssh-agent 以及基于 TOFU 的主机密钥校验；暂不支持 ProxyJump/多级跳板、界面中的严格主机密钥策略、ssh-agent 转发与数据库客户端证书。
 - 会话恢复不保存查询结果、Redis 命令输出、表筛选/排序条件与页码（表数据与 MongoDB 文档从第一页、默认 `_id` 排序重新加载）。
@@ -363,4 +391,4 @@ go test -p 1 ./internal/app/ -count=1
 - 筛选框接受原始 SQL `WHERE` 条件（不支持可视化条件构建器）。
 - 二进制单元格在网格中只读展示（十六进制或字节数）；暂不支持在界面中直接编辑 SQL BLOB。
 - 查询结果网格为只读；要在表格中编辑数据，请打开对应表的数据标签（需要主键）。
-- 可考虑的方向：SQL 格式化、可视化执行计划、ER 图、更多数据库引擎、多窗口、AI / MCP 集成。
+- 可考虑的方向：可视化执行计划、ER 图、修改已有表的对话框、SQL 导出导入、更多数据库引擎、多窗口、AI / MCP 集成。

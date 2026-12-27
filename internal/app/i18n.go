@@ -208,6 +208,7 @@ var messages = map[string][2]string{
 	"conn_required_file":              {"Choose a database file.", "请选择数据库文件。"},
 	"conn_required_host":              {"Enter a host name.", "请输入主机地址。"},
 	"conn_required_user":              {"Enter a user name.", "请输入用户名。"},
+	"conn_oracle_service":             {"Service name", "服务名"},
 	"conn_required_db":                {"Enter a database name.", "请输入数据库名。"},
 	"conn_port_invalid":               {"Enter a port between 1 and 65535.", "请输入 1 到 65535 之间的端口号。"},
 	"conn_saved":                      {"Connection saved", "连接已保存"},

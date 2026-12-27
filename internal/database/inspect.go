@@ -92,6 +92,14 @@ func (s *Session) Inspect(ctx context.Context) ([]Namespace, error) {
 		return s.inspectMySQL(ctx)
 	case Postgres:
 		return s.inspectPostgres(ctx)
+	case CockroachDB:
+		return s.inspectCockroach(ctx)
+	case SQLServer:
+		return s.inspectSQLServer(ctx)
+	case Oracle:
+		return s.inspectOracle(ctx)
+	case TiDB:
+		return s.inspectMySQL(ctx)
 	case ClickHouse:
 		return s.inspectClickHouse(ctx)
 	}
@@ -470,7 +478,7 @@ func (s *Session) inspectMySQL(ctx context.Context) ([]Namespace, error) {
 		return nil, err
 	}
 	rows.Close()
-	system := map[string]bool{"information_schema": true, "performance_schema": true, "mysql": true, "sys": true}
+	system := map[string]bool{"information_schema": true, "performance_schema": true, "mysql": true, "sys": true, "metrics_schema": true}
 	var names []string
 	for _, n := range all {
 		if !system[strings.ToLower(n)] {
@@ -614,7 +622,31 @@ func (s *Session) DDL(ctx context.Context, t *Table) (string, error) {
 			return "", err
 		}
 		return ddl, nil
-	case MySQL, MariaDB, ClickHouse:
+	case SQLServer:
+		if !t.IsView {
+			if t.DDL != "" {
+				return t.DDL, nil
+			}
+			return buildSQLServerDDL(t), nil
+		}
+		return s.sqlServerViewDDL(ctx, t)
+	case Oracle:
+		if !t.IsView {
+			if t.DDL != "" {
+				return t.DDL, nil
+			}
+			return buildOracleDDL(t), nil
+		}
+		return s.oracleViewDDL(ctx, t)
+	case CockroachDB:
+		if !t.IsView {
+			if t.DDL != "" {
+				return t.DDL, nil
+			}
+			return buildCockroachDDL(t), nil
+		}
+		return s.cockroachViewDDL(ctx, t)
+	case MySQL, MariaDB, TiDB, ClickHouse:
 		if t.DDL != "" {
 			return t.DDL, nil
 		}

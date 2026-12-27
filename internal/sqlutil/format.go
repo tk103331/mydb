@@ -399,6 +399,10 @@ func lexForFormat(script string, d Dialect) []fmtToken {
 			start := i
 			i = skipQuoted(script, i, c, c == '"' && d == MySQL)
 			out = append(out, fmtToken{kind: 'q', text: script[start:i]})
+		case c == '[' && d == TSQL:
+			start := i
+			i = skipBracketIdent(script, i)
+			out = append(out, fmtToken{kind: 'q', text: script[start:i]})
 		case c == '$' && (d == Postgres || d == SQLite):
 			if end, ok := skipDollar(script, i); ok {
 				out = append(out, fmtToken{kind: 's', text: script[i:end]})

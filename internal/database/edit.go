@@ -50,11 +50,21 @@ func (s *Session) SelectRows(ctx context.Context, qualifiedTable, where, orderBy
 		b.WriteString(" ORDER BY ")
 		b.WriteString(orderBy)
 	}
-	if s.kind == ClickHouse {
+	switch s.kind {
+	case ClickHouse:
 		// ClickHouse's query parameters do not cover LIMIT/OFFSET reliably;
 		// these are server-side integers, so inline them.
 		fmt.Fprintf(&b, " LIMIT %d OFFSET %d", limit, offset)
 		return s.queryRows(ctx, b.String(), nil, 0)
+	case SQLServer:
+		if strings.TrimSpace(orderBy) == "" {
+			b.WriteString(" ORDER BY (SELECT NULL)")
+		}
+		fmt.Fprintf(&b, " OFFSET @p1 ROWS FETCH NEXT @p2 ROWS ONLY")
+		return s.queryRows(ctx, b.String(), []any{offset, limit}, 0)
+	case Oracle:
+		fmt.Fprintf(&b, " OFFSET :1 ROWS FETCH NEXT :2 ROWS ONLY")
+		return s.queryRows(ctx, b.String(), []any{offset, limit}, 0)
 	}
 	fmt.Fprintf(&b, " LIMIT %s OFFSET %s", s.kind.Placeholder(1), s.kind.Placeholder(2))
 	return s.queryRows(ctx, b.String(), []any{limit, offset}, 0)
@@ -132,7 +142,7 @@ func (s *Session) InsertRow(ctx context.Context, qualifiedTable string, cols []s
 	}
 	var q string
 	if len(cols) == 0 {
-		if s.kind == MySQL || s.kind == MariaDB {
+		if s.kind == MySQL || s.kind == MariaDB || s.kind == TiDB {
 			q = "INSERT INTO " + qualifiedTable + " () VALUES ()"
 		} else {
 			q = "INSERT INTO " + qualifiedTable + " DEFAULT VALUES"

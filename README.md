@@ -4,14 +4,19 @@
 
 A lightweight cross-platform database client built with [MyGo](https://github.com/egoist/mygo)'s native UI, inspired by the product shape and interaction design of [DBX](https://github.com/t8y2/dbx). It is a single pure-Go binary with no cgo and no WebView: the interface is drawn by MyGo directly on the GPU.
 
-Supports **SQLite, MySQL, MariaDB, PostgreSQL, ClickHouse, MongoDB and Redis**, with optional **SSH tunnels** for MySQL, MariaDB, PostgreSQL, ClickHouse, MongoDB and Redis connections.
+Supports **SQLite, MySQL, MariaDB, PostgreSQL, CockroachDB, SQL Server, Oracle, TiDB, ClickHouse, MongoDB and Redis**, with optional **SSH tunnels** for every network engine.
 
 ![Query and results](docs/screenshots/query-results.png)
 
 ## Features
 
-- **Seven database engines** — SQLite, MySQL, MariaDB, PostgreSQL, ClickHouse, MongoDB and Redis. MariaDB shares the MySQL protocol and metadata queries; MongoDB has a dedicated document browser (below); ClickHouse connects over its native protocol and has a dedicated schema browser that lists databases, tables, views and primary-key columns. Create, edit, duplicate and delete connections; test a connection and see the server version before saving. SQLite can open an existing file or create a new one from a path.
-- **SSH tunnels** — Enable a tunnel for MySQL, MariaDB, PostgreSQL, ClickHouse, MongoDB or Redis in the connection dialog: enter the jump host, port and user with a password, pick a private key file (including encrypted OpenSSH keys with a passphrase), or use keys loaded in `ssh-agent` (`SSH_AUTH_SOCK`). Host keys are verified against `~/.ssh/known_hosts` and a per-app known-hosts file: a new host's key is pinned on first use and a changed key is rejected as a possible man-in-the-middle attack. Database traffic is forwarded through SSH to a local 127.0.0.1 listener and the tunnel closes with the session; **Test Connection** also runs through the tunnel. SSH passwords and key passphrases are kept in the system credential store beside the database password.
+- **Eleven database engines** — SQLite, MySQL, MariaDB, PostgreSQL, CockroachDB, SQL Server, Oracle, TiDB, ClickHouse, MongoDB and Redis.
+  - **SQL Server** uses the pure-Go `go-mssqldb` driver: schemas, tables, views, columns with formatted types, identity and computed columns, primary keys, unique and filtered indexes, `OFFSET … FETCH` paging, row edits, `SHOWPLAN_XML` execution plans, the table designer and SQL dumps; TLS modes map to `encrypt`/`TrustServerCertificate`.
+  - **Oracle** uses the pure-Go `go-ora` driver: owner schemas, tables, views, columns with length/precision, identity and virtual columns, primary keys, indexes, `OFFSET … FETCH` paging, row edits, `EXPLAIN PLAN` + `DBMS_XPLAN` plans, the table designer and SQL dumps; SSL modes map to `SSL`/`SSL VERIFY`.
+  - **CockroachDB** connects over the PostgreSQL wire protocol with its own `information_schema`/`pg_indexes` inspection, identity/serial detection, secondary indexes, paging, edits, `EXPLAIN`, table designer and SQL dumps.
+  - **TiDB** connects over the MySQL wire protocol and reuses the MySQL schema browser, editing, execution plans, table designer and SQL dumps.
+  - MariaDB shares the MySQL protocol and metadata queries; MongoDB has a dedicated document browser (below); ClickHouse connects over its native protocol and has a dedicated schema browser that lists databases, tables, views and primary-key columns. Create, edit, duplicate and delete connections; test a connection and see the server version before saving. SQLite can open an existing file or create a new one from a path.
+- **SSH tunnels** — Enable a tunnel for any network engine (MySQL, MariaDB, PostgreSQL, CockroachDB, SQL Server, Oracle, TiDB, ClickHouse, MongoDB or Redis) in the connection dialog: enter the jump host, port and user with a password, pick a private key file (including encrypted OpenSSH keys with a passphrase), or use keys loaded in `ssh-agent` (`SSH_AUTH_SOCK`). Host keys are verified against `~/.ssh/known_hosts` and a per-app known-hosts file: a new host's key is pinned on first use and a changed key is rejected as a possible man-in-the-middle attack. Database traffic is forwarded through SSH to a local 127.0.0.1 listener and the tunnel closes with the session; **Test Connection** also runs through the tunnel. SSH passwords and key passphrases are kept in the system credential store beside the database password.
 - **Secure credentials** — Connections, query history and layout live in `mydb.json`; passwords never do. They are kept in the system credential store through `mygo.Secrets` (macOS Keychain, Windows Credential Manager, Linux Secret Service), falling back to a `0600` `secrets.json` where no keychain is available.
 - **Schema browser** — Namespaces (databases/schemas), tables, views, columns, primary keys and indexes load in the background. Filter by name, refresh, and use the context menu to open data, query in a new tab or copy a name.
 - **SQL editor** — MyGo's code editor (`ui/editor`) with SQL highlighting, line numbers, multiple carets, undo/redo, find & replace and soft wrap. `⌘⏎` runs several statements at once (or only the selection when text is selected); `⌘⇧⏎` runs just the statement under the caret, using a dialect-aware lexer so semicolons inside strings, comments, quoted identifiers and PostgreSQL dollar-quoted bodies do not split it. Destructive statements still ask for confirmation when run this way. `Format` in the query toolbar, `⌥⇧F` or the command palette pretty-prints the selection or the whole editor (keywords uppercased, top-level clauses on their own lines, JOIN/ON and AND/OR indented, CREATE TABLE columns one per line) as a single undoable edit, leaving strings, quoted identifiers, comments and dollar-quoted bodies verbatim.
@@ -20,10 +25,10 @@ Supports **SQLite, MySQL, MariaDB, PostgreSQL, ClickHouse, MongoDB and Redis**, 
 - **Safety guard** — `DROP`, `TRUNCATE` and `UPDATE`/`DELETE` without a `WHERE` clause ask for confirmation before running.
 - **Query history** — SQL, connection, duration, affected rows and errors are saved (last 200 entries). Click an entry to open it in a new tab; copy or delete entries from the context menu.
 - **Copy and export** — Select cells and press `⌘C` to copy the block as TSV; right-click to copy a cell or a whole row, or **Copy as INSERT** to copy the row as a single `INSERT INTO … VALUES (…);` statement quoted for the current engine. Result sets export to CSV or JSON, preserving column order and numeric/boolean/time types. A table's **More** menu exports the whole table, following the active filter and ordered by primary key, as CSV or JSON.
-- **SQL dump / export database** — **Export Database (SQL)…** (connection context menu or command palette) writes a schema-and-data `.sql` dump of a database/schema: `CREATE TABLE`/`CREATE VIEW` statements followed by batched `INSERT`s, streamed to disk so large tables do not fill memory. Choose a namespace and whether to include schema, data or both. Values are rendered with engine-specific literal syntax (MySQL backslash escapes, PostgreSQL standard-conforming quoting with `\x` bytea, ClickHouse escapes, SQLite hex blobs) and generated/computed columns are skipped so the dump restores cleanly. Schema dumps also include standalone indexes and triggers (SQLite), indexes, triggers, functions and sequences (PostgreSQL) and triggers (MySQL/MariaDB); the dialog shows which table is being written and how many rows have been exported, and Cancel stops the export. Works for SQLite, MySQL, MariaDB, PostgreSQL and ClickHouse.
+- **SQL dump / export database** — **Export Database (SQL)…** (connection context menu or command palette) writes a schema-and-data `.sql` dump of a database/schema: `CREATE TABLE`/`CREATE VIEW` statements followed by batched `INSERT`s, streamed to disk so large tables do not fill memory. Choose a namespace and whether to include schema, data or both. Values are rendered with engine-specific literal syntax (MySQL backslash escapes, PostgreSQL standard-conforming quoting with `\x` bytea, ClickHouse escapes, SQLite hex blobs) and generated/computed columns are skipped so the dump restores cleanly. Schema dumps also include standalone indexes and triggers (SQLite), indexes, triggers, functions and sequences (PostgreSQL) and triggers (MySQL/MariaDB); the dialog shows which table is being written and how many rows have been exported, and Cancel stops the export. Works for SQLite, MySQL, MariaDB, TiDB, PostgreSQL, CockroachDB, SQL Server, Oracle and ClickHouse.
 - **CSV / Excel import** — The table **More → Import CSV / Excel** menu (or the command palette) imports a CSV, TSV or Excel workbook (`.xlsx` / `.xlsm`, first worksheet) into the active table: CSV delimiters (comma, tab, semicolon) are detected automatically; Excel shared strings, inline/rich strings, numbers and booleans are read and the sheet name is shown; you can choose whether the first row is a header and whether empty values become `NULL`, remap every source column to any table column (so mismatched headers, headerless files and Excel exports work too) and ignore extra columns. Import runs in one transaction: any failing row rolls the whole batch back and the error names the row.
 - **Table data and editing** — Paged reads (50–1000 rows per page) with a raw `WHERE` filter and header-click sorting. Tables with a primary key support inline cell editing, adding rows, and deleting selected rows in a transaction keyed by the primary key. Tables without a primary key and views are read-only.
-- **Table designer** — **New Table…** in a namespace's context menu or the command palette builds a `CREATE TABLE` statement from a column list: name, engine-specific type suggestions, primary key, auto-increment, NOT NULL and default expressions. Composite primary keys become a table-level constraint, SQLite gets `INTEGER PRIMARY KEY AUTOINCREMENT`, PostgreSQL gets identity columns, MySQL uses InnoDB and ClickHouse uses `ENGINE = MergeTree ORDER BY (primary keys)`. Validation and server errors stay in the dialog; on success the schema reloads.
+- **Table designer** — **New Table…** in a namespace's context menu or the command palette builds a `CREATE TABLE` statement from a column list: name, engine-specific type suggestions, primary key, auto-increment, NOT NULL and default expressions. Composite primary keys become a table-level constraint, SQLite gets `INTEGER PRIMARY KEY AUTOINCREMENT`, PostgreSQL and CockroachDB get identity columns, MySQL/TiDB use InnoDB, SQL Server gets `IDENTITY(1,1)`, Oracle gets identity columns and ClickHouse uses `ENGINE = MergeTree ORDER BY (primary keys)`. Validation and server errors stay in the dialog; on success the schema reloads.
 - **Structure view** — Column types, nullability, defaults, primary key and auto-increment badges; index names, uniqueness and definitions; CREATE TABLE/VIEW DDL (SQLite from `sqlite_master`, MySQL via `SHOW CREATE TABLE`, PostgreSQL generated from metadata or via `pg_get_viewdef`) with one-click copy.
 - **Redis browser** — Scans keys by glob pattern (such as `user:*`) and lists them with type badges and TTLs, with "Load More" paging. Clicking a key opens a dedicated tab:
   - `string`: view and edit the text (the TTL is kept); binary values are shown read-only;
@@ -39,7 +44,7 @@ Supports **SQLite, MySQL, MariaDB, PostgreSQL, ClickHouse, MongoDB and Redis**, 
   - double-click any cell, or use **Edit / Add Document**, to add or replace a whole document in a JSON editor (leave `_id` out when adding to get an ObjectId); errors stay in the dialog;
   - delete selected documents in a batch after confirmation; the **Indexes** sub-view lists index names, uniqueness and key definitions, creates unique or compound indexes (**New Index…** with keys such as `{"active": 1, "age": -1}`) and drops existing indexes after confirmation (`_id_` stays); `⌘R` refreshes documents, indexes or reruns the pipeline;
   - the **Aggregate** sub-view runs an aggregation pipeline written as a relaxed Extended JSON array (for example `[{"$match": {"active": true}}, {"$group": {"_id": "$name", "n": {"$sum": 1}}}]`), shows the results in the same document grid and caps output at 500 documents.
-- **SQL execution plans** — The **Explain** button in the query toolbar shows the plan of the first statement in the selection (or editor) without running it (SQLite `EXPLAIN QUERY PLAN`; PostgreSQL, MySQL, MariaDB and ClickHouse `EXPLAIN`). It never triggers the destructive-statement confirmation, marks the result with an "Execution plan" badge, and a normal Run clears it.
+- **SQL execution plans** — The **Explain** button in the query toolbar shows the plan of the first statement in the selection (or editor) without running it (SQLite `EXPLAIN QUERY PLAN`; PostgreSQL, CockroachDB, MySQL, MariaDB, TiDB and ClickHouse `EXPLAIN`; SQL Server `SHOWPLAN_XML`; Oracle `EXPLAIN PLAN` with `DBMS_XPLAN.DISPLAY`). It never triggers the destructive-statement confirmation, marks the result with an "Execution plan" badge, and a normal Run clears it.
 - **Sort table data by clicking headers** — Click any column header in a table's Data grid to sort by that column (click again to reverse; the header shows an arrow). Sorting runs as a database `ORDER BY`, with the primary key as a tie-breaker so paging stays stable, and survives filtering.
 - **Redis command console** — Open it from the sidebar terminal button, the connection context menu or `⌘T` on a Redis connection: one command per line (quoted arguments, backslash escapes and `#` comments are supported), run with `⌘⏎`, with redis-cli-style replies (numbered arrays/hashes, integers, errors in red). `FLUSHALL`, `FLUSHDB`, `SHUTDOWN` and `SWAPDB` ask for confirmation first; output can be cleared and input copied.
 - **Session restore** — Closing the app remembers the open tabs: query tabs with SQL (unsaved SQL comes back still marked unsaved), SQL file tabs (compared with the file on disk, so unsaved changes keep prompting), table data/structure tabs, Redis key tabs and Redis console input, along with the active tab and new-tab numbering. On the next launch the remembered connection and the active tab's connection reconnect automatically; tabs on other connections load once their connection opens and show Retry instead of spinning while disconnected.
@@ -139,6 +144,10 @@ Supports **SQLite, MySQL, MariaDB, PostgreSQL, ClickHouse, MongoDB and Redis**, 
 | --- | --- |
 | ![MongoDB new index](docs/screenshots/mongo-new-index.png) | ![Redis stream add](docs/screenshots/redis-stream-add.png) |
 
+| SQL Server connection | New table designer |
+| --- | --- |
+| ![SQL Server connection](docs/screenshots/sqlserver-connection.png) | ![New table](docs/screenshots/new-table-dialog.png) |
+
 > Screenshots are rendered headlessly by the test suite through MyGo's renderer at 1360×860, without opening a window.
 
 ## How it relates to DBX
@@ -148,7 +157,7 @@ DBX is a Tauri 2 + Rust + Vue 3 database tool supporting 100+ databases, with a 
 - one pure-Go binary that starts quickly, uses little memory and cross-compiles to macOS, Windows and Linux;
 - a native Go state model and GPU-drawn desktop UI without WebView, Node or a Rust toolchain.
 
-The current scope covers seven engines — SQLite, MySQL, MariaDB, PostgreSQL, ClickHouse, MongoDB and Redis — with SSH tunnels, a Redis command console and a SQL dump tool. SQL Server, Oracle, DuckDB and other engines, AI, MCP, a CLI and plugins are not implemented and are natural next steps.
+The current scope covers eleven engines — SQLite, MySQL, MariaDB, PostgreSQL, CockroachDB, SQL Server, Oracle, TiDB, ClickHouse, MongoDB and Redis — with SSH tunnels, a Redis command console and a SQL dump tool. DuckDB, Snowflake, Cassandra and other engines, AI, MCP, a CLI and plugins are not implemented and are natural next steps.
 
 ## Requirements
 
@@ -176,6 +185,10 @@ On first launch there are no connections; click **New Connection**:
 - **MongoDB**: enter host, port (27017 by default), optional user/password and default database; extra URI parameters such as `authSource=admin&replicaSet=rs0` go in **Extra parameters**, and TLS (SSL mode) is optional. After connecting, pick a database and click a collection in the sidebar.
 - **ClickHouse**: enter host, native protocol port (9000 by default; use your server's `tcp_port`), user (`default` by default), password and database (`default` by default), with optional TLS (SSL mode). The browser is read-only for table data (no cell edit, add row or import); use the SQL editor or a query tab for `INSERT`/`ALTER`/`DROP`. SSH tunnels work for ClickHouse like other network engines; extra URI parameters are not shown.
 - **Redis**: enter host, port (6379 by default), an optional ACL user and password, the database index (0 by default) and whether to use TLS (SSL mode). After connecting, filter keys by pattern in the sidebar and click one to browse it.
+- **SQL Server**: enter host, port (1433 by default), user (often `sa`), password and database (`master` by default), with optional TLS (SSL mode). Schemas such as `dbo` appear as namespaces; the connection database scopes the browser.
+- **Oracle**: enter host, port (1521 by default), user, password and the service name (for example `FREEPDB1`; shown as **Service name**), with optional TLS (SSL mode). Schemas you can see are listed as namespaces; your own user's objects are usually in the uppercase namespace matching the user name.
+- **CockroachDB**: enter host, port (26257 by default), user (`root` in insecure single-node setups), password if any and database (`defaultdb` by default), with PostgreSQL-style SSL modes.
+- **TiDB**: enter host, port (4000 by default), user (`root` by default with no password locally) and an optional database; MySQL-compatible. `METRICS_SCHEMA` is hidden like other system databases.
 
 ### Packaging
 
@@ -233,7 +246,7 @@ Use `⌘` on macOS and `Ctrl` on Windows/Linux.
 ├── CHANGELOG.md               Release notes; the current version's section ships with updates
 ├── .github/workflows/release.yml  Tag-driven GitHub release: verify version, build, upload, publish
 ├── .github/workflows/ci.yml       Formatting, version check, vet, unit tests, Linux/Windows builds
-├── .github/workflows/live.yml     Scheduled/manual live tests against six database containers
+├── .github/workflows/live.yml     Weekly/manual live tests against ten server containers
 ├── scripts/                       check-version.sh and build-local.sh helpers
 ├── resources/icon.png         1024×1024 app icon
 ├── internal/
@@ -241,6 +254,9 @@ Use `⌘` on macOS and `Ctrl` on Windows/Linux.
 │   ├── database/              Data access layer
 │   │   ├── database.go        Kind/Config/DSN/Open/Inspect/Version for every engine
 │   │   ├── clickhouse.go      ClickHouse open and schema inspection (system.tables/columns, primary keys)
+│   │   ├── sqlserver.go       SQL Server catalog inspection, type formatting and DDL builder
+│   │   ├── oracle.go          Oracle owner/table/column/index inspection and DDL builder
+│   │   ├── cockroach.go       CockroachDB information_schema inspection, index parsing and DDL
 │   │   ├── create.go          CREATE TABLE builder and column type suggestions for the table designer
 │   │   ├── dump.go            Streaming SQL dump (tables, views, extras, batched INSERTs), progress and cancellation
 │   │   ├── query.go           Execute, Value display formatting, result sets
@@ -251,6 +267,7 @@ Use `⌘` on macOS and `Ctrl` on Windows/Linux.
 │   │   ├── mongo.go           MongoDB session: databases/collections/indexes, paged documents, insert/replace/delete
 │   │   ├── explain.go         SQL execution-plan statement builder (EXPLAIN / EXPLAIN QUERY PLAN)
 │   │   ├── clickhouse_live_test.go  Opt-in live ClickHouse integration test
+│   │   ├── newengines_live_test.go  Opt-in live SQL Server, Oracle, CockroachDB and TiDB integration tests
 │   │   └── live_test.go       Opt-in live PostgreSQL / MySQL / MariaDB / MongoDB / Redis integration tests
 │   ├── tunnel/                SSH tunnel: password/key/passphrase auth, local forwarding listener, direct-tcpip
 │   ├── xlsx/                  Pure-Go .xlsx reader: zip + XML, shared/inline strings, first worksheet
@@ -285,7 +302,7 @@ Use `⌘` on macOS and `Ctrl` on Windows/Linux.
 
 ### Design notes
 
-- **Pure-Go drivers**: SQLite uses `modernc.org/sqlite`, MySQL/MariaDB use `go-sql-driver/mysql`, PostgreSQL uses `pgx/v5/stdlib`, ClickHouse uses `ClickHouse/clickhouse-go/v2` over its native protocol, MongoDB uses `mongo-driver/v2` and Redis uses `redis/go-redis/v9`, so `GOOS=linux` and `GOOS=windows` cross-compile with no C toolchain.
+- **Pure-Go drivers**: SQLite uses `modernc.org/sqlite`, MySQL/MariaDB use `go-sql-driver/mysql`, PostgreSQL uses `pgx/v5/stdlib`, ClickHouse uses `ClickHouse/clickhouse-go/v2` over its native protocol, SQL Server uses `microsoft/go-mssqldb`, Oracle uses `sijms/go-ora/v2`, CockroachDB uses pgx over the PostgreSQL protocol, TiDB uses `go-sql-driver/mysql`, MongoDB uses `mongo-go-driver` and Redis uses `redis/go-redis/v9`, so `GOOS=linux` and `GOOS=windows` cross-compile with no C toolchain.
 - **Threading**: All UI state is owned by the UI thread. Connections, schema inspection, queries, Redis scans/writes, imports and exports run on background goroutines and publish their results through `Window.Update`. Tests inject a synchronous executor so flows are deterministic.
 - **Limits**: A single SQL statement keeps at most 10,000 rows in memory and marks the result truncated. Table reads use `LIMIT/OFFSET` with a stable primary-key order; whole-table export reads at most 100,000 rows and reports truncation; Redis collections show the first 1,000 items and mark truncation.
 - **Parameterized writes and transactions**: Cell updates, inserts, deletes and batched CSV imports bind parameters rather than interpolating user input; imports and multi-row deletes run in transactions. Table filters and Redis glob patterns are passed as typed by the user, and errors are shown with a Retry button.
@@ -305,11 +322,11 @@ GOOS=windows go build ./...
 ```
 
 - `internal/sqlutil`: SQL splitting/`Spans`, statement-at-cursor lookup, and statement classification / destructive detection.
-- `internal/database`: end-to-end SQLite tests, SQL dump round-trip (generated columns, blobs, quotes/newlines/unicode, schema-only/data-only, literal quoting and `FormatInsert`), DSN tests and Redis command parsing/formatting unit tests; opt-in live PostgreSQL, MySQL, MariaDB, ClickHouse, MongoDB and Redis integration tests (metadata, DDL, paging/filtering, edits, batch rollback, execution plans, dumps, Mongo document filter/paging/replace/delete/indexes, key scan/rename, all Redis value types, TTL and more).
+- `internal/database`: end-to-end SQLite tests, SQL dump round-trip (generated columns, blobs, quotes/newlines/unicode, schema-only/data-only, literal quoting and `FormatInsert`), DSN tests and Redis command parsing/formatting unit tests; opt-in live PostgreSQL, MySQL, MariaDB, ClickHouse, SQL Server, Oracle, CockroachDB, TiDB, MongoDB and Redis integration tests (metadata, DDL, paging/filtering, edits, batch rollback, execution plans, dumps, new-engine type/DDL/literal unit tests, Mongo document filter/paging/replace/delete/indexes/aggregation, key scan/rename, all Redis value types, TTL and more).
 - `internal/tunnel`: an in-process SSH test server and TCP echo server verify password auth, unencrypted and encrypted key auth, concurrent forwarding, close cleanup, unreachable targets and error paths.
 - `internal/xlsx`: `.xlsx` parser unit tests (shared strings, inline/rich text, booleans, sparse cells and empty-row trimming, relationship-based sheet lookup, corrupt-file errors).
 - `internal/store`: JSON persistence, database/SSH passwords and key passphrases kept out of the data file, secret store interface, history trimming, session tab persistence, settings persistence, corrupt-file backup.
-- `internal/app`: headless tests with MyGo's `ui.Tester` driving the real view — clicking Connect, opening a table from the outline, paging and filtering, header-click sorting, editing cells, adding/deleting rows, structure view and DDL, execution plans (without running the statement), history, command palette, `⌘⏎` run, `⌘C` copy, context menus, destructive confirmation, switching to Chinese, SQL file open/save/dirty close, CSV import and column mapping, Excel import and error display, the settings dialog (immediate theme switch, persistence, default page size, behavior when the destructive guard is off), Redis key browsing and editing, SQL session restore, SSH validation/error paths, a live SSH-tunnelled Redis connection (`MYDB_TEST_REDIS`), the Redis command console and key rename (`MYDB_TEST_REDIS`), MongoDB validation, session restore and the document browser against a live server (`MYDB_TEST_MONGO`), ClickHouse connection validation and browser UI (`MYDB_TEST_CLICKHOUSE`), running the statement at the cursor, Copy as INSERT, the SQL dump dialog and file restore, partial multi-statement results with an Error tab, and the update flow (available, up to date, errors, retry, download progress, failed install, non-installable builds, restart, automatic-check pill, skip version, prerelease setting, 24-hour throttle, persisted opt-out, Markdown notes, read-only GitHub fallback and semantic version comparison) through a fake update backend; SQL formatting from toolbar, palette and selection; the table designer (validation, creation, duplicate table errors); dump progress and cancel; SSH host-key verification/TOFU/mismatch and ssh-agent in `internal/tunnel`; and live Redis stream editing and MongoDB aggregation/index management.
+- `internal/app`: headless tests with MyGo's `ui.Tester` driving the real view — clicking Connect, opening a table from the outline, paging and filtering, header-click sorting, editing cells, adding/deleting rows, structure view and DDL, execution plans (without running the statement), history, command palette, `⌘⏎` run, `⌘C` copy, context menus, destructive confirmation, switching to Chinese, SQL file open/save/dirty close, CSV import and column mapping, Excel import and error display, the settings dialog (immediate theme switch, persistence, default page size, behavior when the destructive guard is off), Redis key browsing and editing, SQL session restore, SSH validation/error paths, a live SSH-tunnelled Redis connection (`MYDB_TEST_REDIS`), the Redis command console and key rename (`MYDB_TEST_REDIS`), MongoDB validation, session restore and the document browser against a live server (`MYDB_TEST_MONGO`), ClickHouse connection validation and browser UI (`MYDB_TEST_CLICKHOUSE`), running the statement at the cursor, Copy as INSERT, the SQL dump dialog and file restore, partial multi-statement results with an Error tab, and the update flow (available, up to date, errors, retry, download progress, failed install, non-installable builds, restart, automatic-check pill, skip version, prerelease setting, 24-hour throttle, persisted opt-out, Markdown notes, read-only GitHub fallback and semantic version comparison) through a fake update backend; SQL formatting from toolbar, palette and selection; the table designer (validation, creation, duplicate table errors); dump progress and cancel; SSH host-key verification/TOFU/mismatch and ssh-agent in `internal/tunnel`; live Redis stream editing and MongoDB aggregation/index management; and live browser-UI tests for SQL Server, Oracle, CockroachDB and TiDB (`MYDB_TEST_SQLSERVER`, `MYDB_TEST_ORACLE`, `MYDB_TEST_COCKROACH`, `MYDB_TEST_TIDB`).
 
 ### Live integration tests (optional)
 
@@ -321,6 +338,10 @@ docker run -d --rm --name mydb-mysql-test -e MYSQL_ROOT_PASSWORD=password -e MYS
 docker run -d --rm --name mydb-mariadb-test -e MARIADB_ROOT_PASSWORD=password -e MARIADB_DATABASE=testdb -p 53307:3306 mariadb:11
 docker run -d --rm --name mydb-mongo-test -p 57017:27017 mongo:7
 docker run -d --rm --name mydb-clickhouse-test -e CLICKHOUSE_USER=testuser -e CLICKHOUSE_PASSWORD=chpw123 -e CLICKHOUSE_DB=default -p 59000:9000 -p 58123:8123 clickhouse/clickhouse-server:24.8
+docker run -d --rm --name mydb-cockroach-test -p 26257:26257 -p 58089:8080 cockroachdb/cockroach:latest start-single-node --insecure --listen-addr=:26257 --http-addr=:8080
+docker run -d --rm --name mydb-tidb-test -p 54000:4000 pingcap/tidb:v8.5.0 --store=unistore
+docker run -d --rm --name mydb-mssql-test -e ACCEPT_EULA=Y -e 'MSSQL_SA_PASSWORD=testpw1!' -e MSSQL_PID=Developer -p 51433:1433 mcr.microsoft.com/mssql/server:2022-latest
+docker run -d --rm --name mydb-oracle-test -e ORACLE_PASSWORD=testpw1 -e APP_USER=testuser -e APP_USER_PASSWORD=testpw1 -p 51521:1521 gvenzl/oracle-free:23-slim-faststart
 docker run -d --rm --name mydb-redis-test -p 56379:6379 redis:7-alpine
 
 MYDB_TEST_POSTGRES='postgres://testuser:password@127.0.0.1:55432/testdb?sslmode=disable' \
@@ -328,13 +349,17 @@ MYDB_TEST_MYSQL='mysql://root:password@127.0.0.1:53306/testdb' \
 MYDB_TEST_MARIADB='mysql://root:password@127.0.0.1:53307/testdb' \
 MYDB_TEST_MONGO='mongodb://127.0.0.1:57017/testdb' \
 MYDB_TEST_CLICKHOUSE='clickhouse://testuser:chpw123@127.0.0.1:59000/default' \
+MYDB_TEST_COCKROACH='postgres://root@127.0.0.1:26257/defaultdb?sslmode=disable' \
+MYDB_TEST_TIDB='mysql://root@127.0.0.1:54000/?sslmode=disable' \
+MYDB_TEST_SQLSERVER='sqlserver://sa:testpw1%21@127.0.0.1:51433/master?sslmode=disable' \
+MYDB_TEST_ORACLE='oracle://testuser:testpw1@127.0.0.1:51521/FREEPDB1?sslmode=disable' \
 MYDB_TEST_REDIS='redis://127.0.0.1:56379/9' \
 go test -p 1 -count=1 ./...
 ```
 
 > Live tests flush the Redis database named in the URL (DB 9 here), so point them only at dedicated test instances. `-p 1` runs packages one after another so both packages' Redis tests can reuse that database without clearing each other's keys.
 >
-> The live suites have been run against PostgreSQL 16, MySQL 8.4, MariaDB 11, ClickHouse 24.8, MongoDB 7.0 and Redis 7.4 containers, including a live Redis connection through an in-process SSH server, the Redis command console, key rename, the MongoDB document browser and ClickHouse schema browsing and dumps. This round of changes ran the full live suite (including the new ClickHouse, dump, current-statement and Redis rename coverage) against all six containers; all passed.
+> The live suites have been run against PostgreSQL 16, MySQL 8.4, MariaDB 11, ClickHouse 24.8, SQL Server 2022, Oracle Database 23ai Free, CockroachDB (latest), TiDB 8.5, MongoDB 7.0 and Redis 7.4 containers, including the new-engine inspection, paging, edits, execution plans, dumps and browser UI tests; all passed. The scheduled `live.yml` workflow runs the same suites against all ten server containers.
 
 Regenerate the documentation screenshots:
 
@@ -347,12 +372,15 @@ go test -p 1 ./internal/app/ -count=1
 
 ## Known limitations and next steps
 
-- SQLite, MySQL, MariaDB, PostgreSQL, ClickHouse, MongoDB and Redis are supported; SQL Server, Oracle, DuckDB and others are not yet.
+- SQLite, MySQL, MariaDB, PostgreSQL, CockroachDB, SQL Server, Oracle, TiDB, ClickHouse, MongoDB and Redis are supported; DuckDB (which needs cgo), Snowflake, Cassandra, SQLite encryption and other engines are not yet.
+- **SQL Server**: SQL logins only (no Windows integrated auth / Azure AD / Entra), no T-SQL batch `GO` splitting or multiple result sets from stored procedures; dumps cover tables, views, indexes and data but not foreign keys, triggers, procedures or sequences in the DDL builder.
+- **Oracle**: service-name connections via `go-ora` only (no TNS aliases, wallets or SYSDBA mode yet); identifiers follow Oracle's uppercase catalog names; dumps cover tables, views, indexes and data (not PL/SQL, triggers, sequences or grants); explain plans rely on `PLAN_TABLE` and `DBMS_XPLAN` privileges.
+- **CockroachDB / TiDB**: CockroachDB dumps omit triggers/functions/sequences and owner info; TiDB uses the MySQL inspector and omits MySQL-only features it does not implement; TiDB system databases such as `METRICS_SCHEMA` are hidden.
 - The ClickHouse browser is read-only for table data: cells cannot be edited, rows cannot be added and CSV/Excel import is disabled (Copy as INSERT is available); use the SQL editor for mutations. ClickHouse connections do not accept extra URI parameters.
 - The table designer creates new tables only; altering or dropping existing columns, renaming tables and managing indexes through a dialog are not available yet (use SQL). SQL formatting is a layout pass for common statements, not a full dialect formatter; it does not reflow comments attached to clauses.
 - SQL dump covers tables, views, data, standalone indexes and triggers (SQLite), indexes, functions, triggers and unowned sequences (PostgreSQL), and triggers (MySQL/MariaDB); MySQL/MariaDB routines and events, PostgreSQL procedures/aggregates/owned sequences, owners/grants, comments and cross-database references are not dumped. Large dumps stream from a single snapshot-less read, so concurrent writes during export are not isolated.
 - The MongoDB browser targets everyday browsing and CRUD plus raw aggregation pipelines and single/compound index create/delete: the grid expands top-level fields only (nested values show as Extended JSON), documents are edited as a whole JSON document and pipelines are edited as JSON text; there is no visual pipeline builder, raw mongosh console, GridFS browser or sharded/replica-set topology management yet.
-- Execution plans show the server's raw plan rows (SQLite `EXPLAIN QUERY PLAN` or PostgreSQL / MySQL / MariaDB / ClickHouse `EXPLAIN`); `EXPLAIN ANALYZE` and a visual plan tree/field lineage are not implemented yet.
+- Execution plans show the server's raw plan rows (`EXPLAIN QUERY PLAN` or `EXPLAIN`, SQL Server `SHOWPLAN_XML`, Oracle `DBMS_XPLAN` text); `EXPLAIN ANALYZE` and a visual plan tree/field lineage are not implemented yet.
 - Redis is single-node only (no Cluster or Sentinel); stream entries can be added and deleted but not edited in place (fields are immutable in Redis) and capped at the first 1,000 entries; the key list scans in pages of up to 500 keys. Rename keeps the value and TTL and refuses to overwrite an existing key (`RENAMENX`).
 - SSH tunnels support passwords, OpenSSH private keys, ssh-agent and host-key verification with trust on first use; ProxyJump/chained jump hosts, per-host key policies (strict-only mode in the UI), ssh-agent forwarding and database client certificates are not supported yet.
 - Session restore does not keep query results, Redis console output, table filters/sorts or page numbers (tables and MongoDB documents reload from the first page, in default `_id` order).
@@ -363,4 +391,4 @@ go test -p 1 ./internal/app/ -count=1
 - The filter box accepts raw SQL `WHERE` conditions; there is no visual query builder.
 - Binary cells are shown read-only in the grid (hex or byte count) and cannot be edited as SQL BLOBs in the UI yet.
 - Query result grids are read-only; edit table data from a table's Data tab (requires a primary key).
-- Natural next steps: SQL formatting, visual explain plans, ER diagrams, more engines, multiple windows, AI/MCP integration.
+- Natural next steps: visual explain plans, ER diagrams, table alter dialog, SQL dump import, more engines, multiple windows, AI/MCP integration.

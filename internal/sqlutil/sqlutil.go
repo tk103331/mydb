@@ -17,6 +17,7 @@ const (
 	SQLite   Dialect = "sqlite"
 	MySQL    Dialect = "mysql"
 	Postgres Dialect = "postgres"
+	TSQL     Dialect = "tsql"
 )
 
 // Span is one statement of a script with its byte range in the script,
@@ -58,6 +59,8 @@ func Spans(script string, d Dialect) []Span {
 			i = skipQuoted(script, i, '"', d == MySQL)
 		case c == '`' && d == MySQL:
 			i = skipQuoted(script, i, '`', false)
+		case c == '[' && d == TSQL:
+			i = skipBracketIdent(script, i)
 		case c == '-' && i+1 < n && script[i+1] == '-' && (d != MySQL || i+2 >= n || isSpace(script[i+2])):
 			i = skipLine(script, i)
 		case c == '#' && d == MySQL:
@@ -432,7 +435,27 @@ func IdentQuote(name string, d Dialect) string {
 	if d == MySQL {
 		return "`" + strings.ReplaceAll(name, "`", "``") + "`"
 	}
+	if d == TSQL {
+		return "[" + strings.ReplaceAll(name, "]", "]]") + "]"
+	}
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+}
+
+// skipBracketIdent skips a T-SQL [bracketed identifier], where ]] escapes ].
+func skipBracketIdent(s string, i int) int {
+	n := len(s)
+	i++
+	for i < n {
+		if s[i] == ']' {
+			if i+1 < n && s[i+1] == ']' {
+				i += 2
+				continue
+			}
+			return i + 1
+		}
+		i++
+	}
+	return n
 }
 
 // IsBlank reports whether r is whitespace or punctuation that can end a word.

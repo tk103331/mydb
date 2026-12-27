@@ -28,6 +28,10 @@ jobs:
           docker run -d --name mydb-mongo-test -p 57017:27017 mongo:7
           docker run -d --name mydb-redis-test -p 56379:6379 redis:7.4-alpine
           docker run -d --name mydb-clickhouse-test -e CLICKHOUSE_USER=testuser -e CLICKHOUSE_PASSWORD=chpw123 -e CLICKHOUSE_DB=default -p 59000:9000 -p 58123:8123 clickhouse/clickhouse-server:24.8
+          docker run -d --name mydb-cockroach-test -p 26257:26257 -p 58089:8080 cockroachdb/cockroach:latest start-single-node --insecure --listen-addr=:26257 --http-addr=:8080
+          docker run -d --name mydb-tidb-test -p 54000:4000 pingcap/tidb:v8.5.0 --store=unistore
+          docker run -d --name mydb-mssql-test -e ACCEPT_EULA=Y -e 'MSSQL_SA_PASSWORD=MyDB_Test1!' -e MSSQL_PID=Developer -p 51433:1433 mcr.microsoft.com/mssql/server:2022-latest
+          docker run -d --name mydb-oracle-test -e ORACLE_PASSWORD=MyDB_Test1 -e APP_USER=testuser -e APP_USER_PASSWORD=MyDB_Test1 -p 51521:1521 gvenzl/oracle-free:23-slim-faststart
       - name: Wait for the servers
         run: |
           wait_for() {
@@ -44,6 +48,18 @@ jobs:
           wait_for mydb-mongo-test docker exec mydb-mongo-test mongosh --quiet --eval 'db.runCommand({ping:1}).ok'
           wait_for mydb-redis-test docker exec mydb-redis-test redis-cli ping
           wait_for mydb-clickhouse-test docker exec mydb-clickhouse-test clickhouse-client --user testuser --password chpw123 -q 'SELECT 1'
+          wait_for mydb-cockroach-test docker exec mydb-cockroach-test cockroach sql --insecure --host=127.0.0.1:26257 -e 'SELECT 1'
+          wait_for mydb-tidb-test bash -c 'exec 3<>/dev/tcp/127.0.0.1/54000'
+          wait_log() {
+            name="$1"; pattern="$2"
+            for i in $(seq 1 90); do
+              if docker logs "$name" 2>&1 | grep -q "$pattern"; then echo "$name is ready"; return 0; fi
+              sleep 2
+            done
+            echo "::error::$name did not become ready"; docker logs "$name" | tail -50 || true; return 1
+          }
+          wait_log mydb-mssql-test "SQL Server is now ready for client connections"
+          wait_log mydb-oracle-test "DATABASE IS READY TO USE"
       - name: Run live integration tests
         env:
           MYDB_TEST_POSTGRES: "postgres://testuser:testpw@127.0.0.1:55432/testdb?sslmode=disable"
@@ -52,7 +68,11 @@ jobs:
           MYDB_TEST_MONGO: "mongodb://127.0.0.1:57017/testdb"
           MYDB_TEST_REDIS: "redis://127.0.0.1:56379/9"
           MYDB_TEST_CLICKHOUSE: "clickhouse://testuser:chpw123@127.0.0.1:59000/default"
+          MYDB_TEST_COCKROACH: "postgres://root@127.0.0.1:26257/defaultdb?sslmode=disable"
+          MYDB_TEST_TIDB: "mysql://root@127.0.0.1:54000/?sslmode=disable"
+          MYDB_TEST_SQLSERVER: "sqlserver://sa:{{PASSWORD_2gfbvood}}@127.0.0.1:51433/master?sslmode=disable"
+          MYDB_TEST_ORACLE: "oracle://testuser:{{PASSWORD_2gfbvood}}@127.0.0.1:51521/FREEPDB1?sslmode=disable"
         run: go test -p 1 -count=1 ./...
       - name: Stop containers
         if: always()
-        run: docker rm -f mydb-pg-test mydb-mysql-test mydb-mariadb-test mydb-mongo-test mydb-redis-test mydb-clickhouse-test || true
+        run: docker rm -f mydb-pg-test mydb-mysql-test mydb-mariadb-test mydb-mongo-test mydb-redis-test mydb-clickhouse-test mydb-cockroach-test mydb-tidb-test mydb-mssql-test mydb-oracle-test || true

@@ -549,7 +549,6 @@ func (a *App) explainQuery(tab *Tab) {
 		a.notify(a.T("nothing_to_run"))
 		return
 	}
-	explainSQL := conn.sess.ExplainSQL(stmts[0])
 	sess := conn.sess
 	q.seq++
 	seq := q.seq
@@ -559,7 +558,7 @@ func (a *App) explainQuery(tab *Tab) {
 	q.cancel = cancel
 	tabID := tab.ID
 	a.runAsync(func() {
-		res := sess.Execute(ctx, explainSQL, database.DefaultMaxRows)
+		res := sess.ExplainQuery(ctx, stmts[0], database.DefaultMaxRows)
 		cancel()
 		a.post(func() {
 			t2 := a.findTab(tabID)
