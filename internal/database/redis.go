@@ -23,13 +23,15 @@ type RedisSession struct {
 // OpenRedis connects to a Redis server and verifies the connection with a
 // ping. Config.Database is the logical database number (empty means 0).
 func OpenRedis(ctx context.Context, cfg Config) (*RedisSession, error) {
-	cfg.Kind = Redis
+	if !IsRedisKind(ParseKind(string(cfg.Kind))) {
+		cfg.Kind = Redis
+	}
 	cfg = cfg.normalized()
 	db := 0
 	if s := strings.TrimSpace(cfg.Database); s != "" {
 		n, err := strconv.Atoi(s)
 		if err != nil || n < 0 {
-			return nil, fmt.Errorf("invalid Redis database index %q", cfg.Database)
+			return nil, fmt.Errorf("invalid %s database index %q", cfg.Kind.Label(), cfg.Database)
 		}
 		db = n
 	}
@@ -86,16 +88,23 @@ func (s *RedisSession) Version(ctx context.Context) string {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	info, err := s.client.Info(ctx, "server").Result()
+	label := "Redis"
+	if IsRedisKind(s.cfg.Kind) {
+		label = s.cfg.Kind.Label()
+	}
 	if err != nil {
-		return ""
+		return label
 	}
 	for _, line := range strings.Split(info, "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "redis_version:") {
-			return "Redis " + strings.TrimPrefix(line, "redis_version:")
+			return label + " " + strings.TrimPrefix(line, "redis_version:")
+		}
+		if strings.HasPrefix(line, "valkey_version:") {
+			return label + " " + strings.TrimPrefix(line, "valkey_version:")
 		}
 	}
-	return "Redis"
+	return label
 }
 
 // RedisKey is one entry of the key browser.

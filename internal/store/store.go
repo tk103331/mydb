@@ -397,6 +397,17 @@ func (s *Store) Connection(id string) (Connection, bool) {
 // Empty Name or Kind are filled with defaults. It returns the saved copy
 // with its ID assigned.
 func (s *Store) SaveConnection(c Connection) (Connection, error) {
+	return s.saveConnection(c, false)
+}
+
+// SaveImportedConnection adds or updates an imported connection. When the
+// imported entry omits passwords, secrets already saved for the same ID are
+// kept instead of being cleared.
+func (s *Store) SaveImportedConnection(c Connection) (Connection, error) {
+	return s.saveConnection(c, true)
+}
+
+func (s *Store) saveConnection(c Connection, preserveSecrets bool) (Connection, error) {
 	c.Name = strings.TrimSpace(c.Name)
 	c.Kind = strings.ToLower(strings.TrimSpace(c.Kind))
 	if c.Name == "" {
@@ -418,6 +429,17 @@ func (s *Store) SaveConnection(c Connection) (Connection, error) {
 		if s.connections[i].ID == c.ID {
 			idx = i
 			break
+		}
+	}
+	if idx >= 0 && preserveSecrets {
+		if c.Password == "" {
+			c.Password = s.sessionSecretLocked(c.ID, "password")
+		}
+		if c.SSHPassword == "" {
+			c.SSHPassword = s.sessionSecretLocked(c.ID, "ssh-password")
+		}
+		if c.SSHPassphrase == "" {
+			c.SSHPassphrase = s.sessionSecretLocked(c.ID, "ssh-passphrase")
 		}
 	}
 	if idx < 0 {

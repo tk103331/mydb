@@ -101,7 +101,7 @@ func (a *App) seedConnDialog(cfg store.Connection, editingID, password string) *
 	if kind != database.SQLite {
 		portStr = strconv.Itoa(port)
 	}
-	if kind == database.Postgres && strings.TrimSpace(cfg.Database) == "" {
+	if (kind == database.Postgres || kind == database.TimescaleDB || kind == database.Greenplum) && strings.TrimSpace(cfg.Database) == "" {
 		cfg.Database = "postgres"
 	}
 	switch {
@@ -109,16 +109,28 @@ func (a *App) seedConnDialog(cfg store.Connection, editingID, password string) *
 		cfg.Database = "default"
 	case kind == database.CockroachDB && strings.TrimSpace(cfg.Database) == "":
 		cfg.Database = "defaultdb"
+	case kind == database.Redshift && strings.TrimSpace(cfg.Database) == "":
+		cfg.Database = "dev"
+	case kind == database.YugabyteDB && strings.TrimSpace(cfg.Database) == "":
+		cfg.Database = "yugabyte"
+	case kind == database.CrateDB && strings.TrimSpace(cfg.Database) == "":
+		cfg.Database = "doc"
+	case kind == database.Materialize && strings.TrimSpace(cfg.Database) == "":
+		cfg.Database = "materialize"
+	case kind == database.RisingWave && strings.TrimSpace(cfg.Database) == "":
+		cfg.Database = "dev"
+	case kind == database.Athena && strings.TrimSpace(cfg.Database) == "":
+		cfg.Database = "default"
 	case kind == database.SQLServer && strings.TrimSpace(cfg.Database) == "":
 		cfg.Database = "master"
 	case kind == database.Oracle && strings.TrimSpace(cfg.Database) == "":
 		cfg.Database = "FREEPDB1"
 	}
-	switch kind {
-	case database.Redis:
+	switch {
+	case database.IsRedisKind(kind):
 		cfg.Database = strings.TrimSpace(cfg.Database)
 		cfg.Params = ""
-	case database.MongoDB:
+	case database.IsMongoKind(kind):
 		cfg.Database = strings.TrimSpace(cfg.Database)
 		cfg.Params = strings.TrimPrefix(strings.TrimSpace(cfg.Params), "?")
 	}
@@ -242,7 +254,7 @@ func (a *App) validateConn(dlg *ConnDialog) (store.Connection, string) {
 		}
 		conn.Params = ""
 		conn.File = ""
-	case database.MongoDB:
+	case database.MongoDB, database.FerretDB, database.DocumentDB:
 		conn.Host = strings.TrimSpace(conn.Host)
 		if conn.Host == "" {
 			return conn, a.T("conn_required_host")
@@ -255,11 +267,11 @@ func (a *App) validateConn(dlg *ConnDialog) (store.Connection, string) {
 		conn.User = strings.TrimSpace(conn.User)
 		conn.Database = strings.TrimSpace(conn.Database)
 		if conn.SSLMode == "" {
-			conn.SSLMode = database.MongoDB.DefaultSSLMode()
+			conn.SSLMode = kind.DefaultSSLMode()
 		}
 		conn.Params = strings.TrimPrefix(strings.TrimSpace(conn.Params), "?")
 		conn.File = ""
-	case database.Redis:
+	case database.Redis, database.Valkey:
 		conn.Host = strings.TrimSpace(conn.Host)
 		if conn.Host == "" {
 			return conn, a.T("conn_required_host")
@@ -279,7 +291,7 @@ func (a *App) validateConn(dlg *ConnDialog) (store.Connection, string) {
 			conn.Database = strconv.Itoa(n)
 		}
 		if conn.SSLMode == "" {
-			conn.SSLMode = database.Redis.DefaultSSLMode()
+			conn.SSLMode = kind.DefaultSSLMode()
 		}
 		conn.Params = ""
 		conn.File = ""
@@ -294,11 +306,11 @@ func (a *App) validateConn(dlg *ConnDialog) (store.Connection, string) {
 		}
 		conn.Port = port
 		conn.User = strings.TrimSpace(conn.User)
-		if conn.User == "" {
+		if conn.User == "" && kind != database.Athena && kind != database.LibSQL && kind != database.Elasticsearch {
 			return conn, a.T("conn_required_user")
 		}
 		conn.Database = strings.TrimSpace(conn.Database)
-		if conn.Database == "" && (kind == database.Postgres || kind == database.CockroachDB || kind == database.SQLServer || kind == database.Oracle) {
+		if conn.Database == "" && (kind == database.Postgres || kind == database.CockroachDB || kind == database.Redshift || kind == database.YugabyteDB || kind == database.TimescaleDB || kind == database.Greenplum || kind == database.CrateDB || kind == database.Materialize || kind == database.RisingWave || kind == database.Snowflake || kind == database.Firebird || kind == database.Trino || kind == database.Vertica || kind == database.MonetDB || kind == database.Presto || kind == database.Athena || kind == database.SQLServer || kind == database.Oracle) {
 			return conn, a.T("conn_required_db")
 		}
 		if conn.SSLMode == "" {
@@ -357,7 +369,7 @@ func (a *App) testConnDialog(dlg *ConnDialog) {
 			errText = err.Error()
 		} else {
 			switch database.ParseKind(conn.Kind) {
-			case database.Redis:
+			case database.Redis, database.Valkey:
 				rs, oerr := database.OpenRedis(ctx, dbCfg)
 				if oerr != nil {
 					errText = formatConnectError(oerr, conn, tun != nil)
@@ -365,13 +377,21 @@ func (a *App) testConnDialog(dlg *ConnDialog) {
 					version = rs.Version(ctx)
 					_ = rs.Close()
 				}
-			case database.MongoDB:
+			case database.MongoDB, database.FerretDB, database.DocumentDB:
 				ms, oerr := database.OpenMongo(ctx, dbCfg)
 				if oerr != nil {
 					errText = formatConnectError(oerr, conn, tun != nil)
 				} else {
 					version = ms.Version(ctx)
 					_ = ms.Close()
+				}
+			case database.Elasticsearch:
+				es, oerr := database.OpenES(ctx, dbCfg)
+				if oerr != nil {
+					errText = formatConnectError(oerr, conn, tun != nil)
+				} else {
+					version = es.Version(ctx)
+					_ = es.Close()
 				}
 			default:
 				sess, oerr := database.Open(ctx, dbCfg)
@@ -456,7 +476,7 @@ func (a *App) applySavedConn(saved store.Connection, isNew bool) {
 		for _, tab := range a.tabs {
 			if q := tab.Query; q != nil && q.connID == saved.ID {
 				id := saved.ID
-				if kind := databaseKindOf(cfg); kind == database.MongoDB || kind == database.Redis {
+				if kind := databaseKindOf(cfg); database.IsMongoKind(kind) || database.IsRedisKind(kind) {
 					id = ""
 				}
 				a.rebindQuery(q, id)
@@ -514,6 +534,12 @@ func (a *App) deleteConn(id string) {
 	}
 	if a.mongoIndex != nil && a.mongoIndex.connID == id {
 		a.mongoIndex = nil
+	}
+	if a.esDoc != nil && a.esDoc.connID == id {
+		a.esDoc = nil
+	}
+	if a.esIndexDlg != nil && a.esIndexDlg.connID == id {
+		a.esIndexDlg = nil
 	}
 	delete(a.conns, id)
 	a.closed = slices.DeleteFunc(a.closed, func(d closedTab) bool { return d.state.Kind == "table" && d.state.ConnectionID == id })
@@ -622,21 +648,38 @@ func (a *App) connDialog(c *ui.Context) {
 								if !containsString(modes, dlg.conn.SSLMode) {
 									dlg.conn.SSLMode = newKind.DefaultSSLMode()
 								}
-								if newKind == database.Redis && oldKind != database.Redis {
-									if strings.EqualFold(strings.TrimSpace(dlg.conn.Database), "postgres") || oldKind == database.SQLite || oldKind == database.MongoDB {
+								oldRedis := database.IsRedisKind(oldKind)
+								oldMongo := database.IsMongoKind(oldKind)
+								if database.IsRedisKind(newKind) && !oldRedis {
+									if strings.EqualFold(strings.TrimSpace(dlg.conn.Database), "postgres") || oldKind == database.SQLite || oldMongo {
 										dlg.conn.Database = ""
 									}
 								}
-								if newKind == database.MongoDB && oldKind != database.MongoDB {
-									if strings.EqualFold(strings.TrimSpace(dlg.conn.Database), "postgres") || oldKind == database.SQLite || oldKind == database.Redis {
+								if database.IsMongoKind(newKind) && !oldMongo {
+									if strings.EqualFold(strings.TrimSpace(dlg.conn.Database), "postgres") || oldKind == database.SQLite || oldRedis {
 										dlg.conn.Database = ""
 									}
 								}
-								if newKind == database.Postgres && strings.TrimSpace(dlg.conn.Database) == "" {
+								if (newKind == database.Postgres || newKind == database.TimescaleDB || newKind == database.Greenplum) && strings.TrimSpace(dlg.conn.Database) == "" {
 									dlg.conn.Database = "postgres"
+								}
+								if newKind == database.CrateDB && (strings.TrimSpace(dlg.conn.Database) == "" || oldKind == database.SQLite) {
+									dlg.conn.Database = "doc"
+								}
+								if newKind == database.Materialize && (strings.TrimSpace(dlg.conn.Database) == "" || oldKind == database.SQLite) {
+									dlg.conn.Database = "materialize"
+								}
+								if newKind == database.RisingWave && (strings.TrimSpace(dlg.conn.Database) == "" || oldKind == database.SQLite) {
+									dlg.conn.Database = "dev"
 								}
 								if newKind == database.CockroachDB && (strings.TrimSpace(dlg.conn.Database) == "" || oldKind == database.SQLite) {
 									dlg.conn.Database = "defaultdb"
+								}
+								if newKind == database.Redshift && (strings.TrimSpace(dlg.conn.Database) == "" || oldKind == database.SQLite) {
+									dlg.conn.Database = "dev"
+								}
+								if newKind == database.YugabyteDB && (strings.TrimSpace(dlg.conn.Database) == "" || oldKind == database.SQLite) {
+									dlg.conn.Database = "yugabyte"
 								}
 								if newKind == database.SQLServer && (strings.TrimSpace(dlg.conn.Database) == "" || oldKind == database.SQLite) {
 									dlg.conn.Database = "master"
@@ -645,10 +688,10 @@ func (a *App) connDialog(c *ui.Context) {
 									dlg.conn.Database = "FREEPDB1"
 								}
 							}
-							if newKind == database.Redis && dlg.conn.Params != "" {
+							if database.IsRedisKind(newKind) && dlg.conn.Params != "" {
 								dlg.conn.Params = ""
 							}
-							if newKind == database.MongoDB && oldKind != database.MongoDB && oldKind != database.MySQL && oldKind != database.MariaDB {
+							if database.IsMongoKind(newKind) && !database.IsMongoKind(oldKind) && oldKind != database.MySQL && oldKind != database.MariaDB {
 								dlg.conn.Params = ""
 							}
 							if newKind == database.SQLite {
@@ -656,7 +699,7 @@ func (a *App) connDialog(c *ui.Context) {
 							}
 							if newKind == database.ClickHouse && oldKind != database.ClickHouse {
 								dlg.conn.Params = ""
-								if oldKind == database.SQLite || oldKind == database.Postgres || oldKind == database.Redis || oldKind == database.MongoDB {
+								if oldKind == database.SQLite || oldKind == database.Postgres || database.IsRedisKind(oldKind) || database.IsMongoKind(oldKind) {
 									dlg.conn.Database = "default"
 								}
 							}
@@ -707,13 +750,14 @@ func (a *App) connDialog(c *ui.Context) {
 						})
 						ui.Text(c, a.T("conn_file_hint")).FontSize(11.5).TextColor(t.TextMuted)
 					} else {
-						formField(a.T("conn_host"), func() {
-							ui.Row(c).Gap(10).Children(func() {
-								ui.TextInput(c, &dlg.conn.Host).Placeholder("127.0.0.1").Label(a.T("conn_host")).Grow(1)
-								ui.Column(c).Width(104).Shrink(0).Gap(4).Children(func() {
-									ui.Text(c, a.T("conn_port")).FontSize(12).FontWeight(550).TextColor(t.TextMuted)
-									ui.TextInput(c, &dlg.portStr).Label(a.T("conn_port"))
-								})
+						ui.Row(c).Gap(10).Children(func() {
+							ui.Column(c).Grow(1).Basis(0).Gap(4).Children(func() {
+								ui.Text(c, a.T("conn_host")).FontSize(12).FontWeight(550).TextColor(t.TextMuted)
+								ui.TextInput(c, &dlg.conn.Host).Placeholder("127.0.0.1").Label(a.T("conn_host"))
+							})
+							ui.Column(c).Width(104).Shrink(0).Gap(4).Children(func() {
+								ui.Text(c, a.T("conn_port")).FontSize(12).FontWeight(550).TextColor(t.TextMuted)
+								ui.TextInput(c, &dlg.portStr).Label(a.T("conn_port"))
 							})
 						})
 						ui.Row(c).Gap(10).Children(func() {
@@ -721,9 +765,9 @@ func (a *App) connDialog(c *ui.Context) {
 								ui.Text(c, a.T("conn_user")).FontSize(12).FontWeight(550).TextColor(t.TextMuted)
 								userPh := "root"
 								switch kind {
-								case database.Redis:
+								case database.Redis, database.Valkey:
 									userPh = "default"
-								case database.MongoDB:
+								case database.MongoDB, database.FerretDB, database.DocumentDB:
 									userPh = a.T("mongo_user_placeholder")
 								case database.ClickHouse:
 									userPh = "default"
@@ -735,6 +779,46 @@ func (a *App) connDialog(c *ui.Context) {
 									userPh = "root"
 								case database.TiDB:
 									userPh = "root"
+								case database.Redshift:
+									userPh = "admin"
+								case database.YugabyteDB:
+									userPh = "yugabyte"
+								case database.OceanBase, database.SingleStore:
+									userPh = "root"
+								case database.TimescaleDB:
+									userPh = "postgres"
+								case database.Greenplum:
+									userPh = "gpadmin"
+								case database.CrateDB:
+									userPh = "crate"
+								case database.Materialize:
+									userPh = "materialize"
+								case database.RisingWave, database.StarRocks, database.Doris:
+									userPh = "root"
+								case database.Snowflake:
+									userPh = "user"
+								case database.Firebird:
+									userPh = "SYSDBA"
+								case database.Trino:
+									userPh = "trino"
+								case database.Vertica:
+									userPh = "dbadmin"
+								case database.HANA:
+									userPh = "SYSTEM"
+								case database.Databricks:
+									userPh = "token"
+								case database.Exasol:
+									userPh = "sys"
+								case database.MonetDB:
+									userPh = "monetdb"
+								case database.LibSQL:
+									userPh = "token"
+								case database.Presto:
+									userPh = "presto"
+								case database.Athena:
+									userPh = "AWS_ACCESS_KEY_ID"
+								case database.Elasticsearch:
+									userPh = "elastic"
 								}
 								ui.TextInput(c, &dlg.conn.User).Placeholder(userPh).Label(a.T("conn_user"))
 							})
@@ -753,34 +837,98 @@ func (a *App) connDialog(c *ui.Context) {
 							ph = a.T("conn_database_placeholder_pg")
 						case database.CockroachDB:
 							ph = "defaultdb"
+						case database.Redshift:
+							ph = "dev"
+						case database.YugabyteDB:
+							ph = "yugabyte"
+						case database.OceanBase:
+							ph = "oceanbase"
+						case database.SingleStore:
+							ph = "singlestore"
+						case database.TimescaleDB, database.Greenplum:
+							ph = a.T("conn_database_placeholder_pg")
+						case database.CrateDB:
+							ph = "doc"
+						case database.Materialize:
+							ph = "materialize"
+						case database.RisingWave:
+							ph = "dev"
+						case database.StarRocks:
+							ph = "starrocks"
+						case database.Doris:
+							ph = "doris"
+						case database.Snowflake:
+							ph = "MY_DATABASE"
+						case database.Firebird:
+							ph = "/path/to/database.fdb"
+						case database.Trino:
+							ph = "catalog/schema"
+						case database.Vertica:
+							ph = "dbname"
+						case database.HANA:
+							ph = "TENANT"
+						case database.Databricks:
+							ph = "/sql/1.0/warehouses/<id>"
+						case database.Exasol:
+							ph = "MY_SCHEMA"
+						case database.MonetDB:
+							ph = "demo"
+						case database.LibSQL:
+							ph = "main"
+						case database.Presto:
+							ph = "catalog/schema"
+						case database.Athena:
+							ph = "default"
 						case database.SQLServer:
 							ph = "master"
 						case database.Oracle:
 							ph = "FREEPDB1"
 							dbLabel = a.T("conn_oracle_service")
-						case database.Redis:
+						case database.Redis, database.Valkey:
 							ph = a.T("conn_redis_db_placeholder")
 							dbLabel = a.T("conn_redis_db")
-						case database.MongoDB:
+						case database.MongoDB, database.FerretDB, database.DocumentDB:
 							ph = a.T("mongo_db_placeholder")
 							dbLabel = a.T("mongo_db")
 						case database.ClickHouse:
 							ph = "default"
 						}
-						formField(dbLabel, func() {
-							ui.TextInput(c, &dlg.conn.Database).Placeholder(ph).Label(dbLabel)
-						})
+						if kind != database.Elasticsearch {
+							formField(dbLabel, func() {
+								ui.TextInput(c, &dlg.conn.Database).Placeholder(ph).Label(dbLabel)
+							})
+						}
 						ui.Row(c).Gap(10).Children(func() {
 							ui.Column(c).Width(180).Shrink(0).Gap(4).Children(func() {
 								ui.Text(c, a.T("conn_sslmode")).FontSize(12).FontWeight(550).TextColor(t.TextMuted)
 								ui.Select(c, &dlg.conn.SSLMode, kind.SSLModes()).Label(a.T("conn_sslmode"))
 							})
-							if kind != database.Redis && kind != database.ClickHouse {
+							if !database.IsRedisKind(kind) && kind != database.ClickHouse && kind != database.MonetDB {
 								ui.Column(c).Grow(1).Basis(0).Gap(4).Children(func() {
 									ui.Text(c, a.T("conn_params")).FontSize(12).FontWeight(550).TextColor(t.TextMuted)
 									paramsPh := a.T("conn_params_placeholder")
-									if kind == database.MongoDB {
+									if database.IsMongoKind(kind) {
 										paramsPh = a.T("mongo_params_placeholder")
+									}
+									switch kind {
+									case database.Snowflake:
+										paramsPh = "warehouse=COMPUTE_WH&role=ANALYST&schema=PUBLIC"
+									case database.Databricks:
+										paramsPh = "httpPath=/sql/1.0/warehouses/<id>&catalog=main&schema=default"
+									case database.Trino:
+										paramsPh = "session_properties=query_max_memory:1GB"
+									case database.Firebird:
+										paramsPh = "wire_compress=true"
+									case database.Exasol:
+										paramsPh = "fetchsize=2000&compression=1"
+									case database.LibSQL:
+										paramsPh = "jwt=<token>"
+									case database.Presto:
+										paramsPh = "session_properties=query_max_memory=1GB"
+									case database.Athena:
+										paramsPh = "outputBucket=s3://bucket/path&region=us-east-1"
+									case database.Elasticsearch:
+										paramsPh = "apiKey=<base64 id:key>"
 									}
 									ui.TextInput(c, &dlg.conn.Params).Placeholder(paramsPh).Label(a.T("conn_params"))
 								})
@@ -1509,6 +1657,36 @@ func (a *App) dialogs(c *ui.Context) {
 	if a.erd != nil {
 		a.erDialogView(c)
 	}
+	if a.activity != nil {
+		a.activityDialogView(c)
+	}
+	if a.restoreDlg != nil {
+		a.restoreDialog(c)
+	}
+	if a.usersDlg != nil {
+		a.usersDialogView(c)
+	}
+	if a.transferDlg != nil {
+		a.transferDialogView(c)
+	}
+	if a.diffDlg != nil {
+		a.schemaDiffDialogView(c)
+	}
+	if a.varsDlg != nil {
+		a.variablesDialogView(c)
+	}
+	if a.dataDiffDlg != nil {
+		a.dataDiffDialogView(c)
+	}
+	if a.infoDlg != nil {
+		a.serverInfoDialogView(c)
+	}
+	if a.mongoCollDlg != nil {
+		a.mongoCollectionDialogView(c)
+	}
+	if a.redisAdminDlg != nil {
+		a.redisAdminDialogView(c)
+	}
 	if a.changePreview != nil {
 		a.changePreviewDialog(c)
 	}
@@ -1529,6 +1707,12 @@ func (a *App) dialogs(c *ui.Context) {
 	}
 	if a.mongoIndex != nil {
 		a.mongoIndexDialog(c)
+	}
+	if a.esDoc != nil {
+		a.esDocDialog(c)
+	}
+	if a.esIndexDlg != nil {
+		a.esIndexDialog(c)
 	}
 	if a.dumpDlg != nil {
 		a.dumpDialog(c)

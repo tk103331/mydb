@@ -53,10 +53,13 @@ func (s *Session) SelectRows(ctx context.Context, qualifiedTable, where, orderBy
 	first, second := s.kind.Placeholder(len(args)+1), s.kind.Placeholder(len(args)+2)
 	args = args[:len(args):len(args)] // paging must not mutate a shared filter snapshot
 	switch s.kind {
-	case ClickHouse:
-		// ClickHouse's query parameters do not cover LIMIT/OFFSET reliably;
-		// these are server-side integers, so inline them.
+	case ClickHouse, Snowflake, Databricks, HANA, Exasol, MonetDB, Presto, Athena:
+		// Some engines do not accept bind markers in LIMIT/OFFSET; these are
+		// server-side integers, so inline them.
 		fmt.Fprintf(&b, " LIMIT %d OFFSET %d", limit, offset)
+		return s.queryRows(ctx, b.String(), args, 0)
+	case Firebird:
+		fmt.Fprintf(&b, " OFFSET %d ROWS FETCH NEXT %d ROWS ONLY", offset, limit)
 		return s.queryRows(ctx, b.String(), args, 0)
 	case SQLServer, Oracle:
 		if s.kind == SQLServer && strings.TrimSpace(orderBy) == "" {
@@ -141,7 +144,7 @@ func (s *Session) InsertRow(ctx context.Context, qualifiedTable string, cols []s
 	}
 	var q string
 	if len(cols) == 0 {
-		if s.kind == MySQL || s.kind == MariaDB || s.kind == TiDB {
+		if s.kind == MySQL || s.kind == MariaDB || s.kind == TiDB || s.kind == OceanBase || s.kind == SingleStore || s.kind == StarRocks || s.kind == Doris {
 			q = "INSERT INTO " + qualifiedTable + " () VALUES ()"
 		} else {
 			q = "INSERT INTO " + qualifiedTable + " DEFAULT VALUES"
@@ -311,3 +314,7 @@ func (s *Session) InsertRows(ctx context.Context, qualifiedTable string, cols []
 	}
 	return total, nil
 }
+
+// ValueArg converts a cell value back to a driver argument for inserts or
+// updates (NULL stays nil, raw driver values are preserved).
+func ValueArg(v Value) any { return rawArg(v) }

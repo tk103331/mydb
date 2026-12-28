@@ -1,0 +1,23 @@
+# Strings
+SET config:app '{"name":"MyDB Demo","env":"local"}'
+SET user:1:name 'Alice Chen'
+SET user:2:name 'Bob Li'
+SET session:abc123 'demo-session-token' EX 3600
+# Hash
+HSET user:1 name 'Alice Chen' email alice@example.com age 28 city Shanghai active true
+HSET user:2 name 'Bob Li' email bob@example.com age 34 city Beijing active true
+HSET user:4 name 'David Zhang' email david@example.com age 41 city Hangzhou active true
+# List
+DEL queue:emails
+RPUSH queue:emails 'welcome:alice@example.com' 'welcome:bob@example.com' 'welcome:david@example.com'
+# Set
+DEL online:users
+SADD online:users 1 2 4 5 7 8 10
+# Sorted set
+DEL leaderboard:sales
+ZADD leaderboard:sales 504 David 364.5 Henry 311.5 Bob 309 Alice 119 Grace 79 Jack 59 Eva
+# Stream
+DEL events
+XADD events * type order_created order_id 1 user_id 1 amount 69.90
+XADD events * type order_created order_id 3 user_id 2 amount 299.00
+XADD events * type order_shipped order_id 7 user_id 5 amount 199.00

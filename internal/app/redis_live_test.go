@@ -679,3 +679,72 @@ func TestLiveRedisStreamEdit(t *testing.T) {
 		t.Fatalf("XLEN = %d", n)
 	}
 }
+
+func TestLiveRedisAdminTools(t *testing.T) {
+	a, sess := newRedisTestApp(t)
+	seedRedis(t, a, sess)
+	conn := a.selected()
+	tt := ui.NewTester(a.view, 1360, 860)
+	// Memory analysis.
+	a.openRedisAdmin(conn, "memory")
+	d := a.redisAdminDlg
+	if d == nil || d.busy {
+		t.Fatalf("memory dialog not ready: %+v", d)
+	}
+	d.pattern = "user:*"
+	a.loadRedisAdmin(d)
+	if d.busy || d.errMsg != "" || len(d.memory) == 0 {
+		t.Fatalf("memory analysis: %+v err=%q", d.memory, d.errMsg)
+	}
+	for i := 1; i < len(d.memory); i++ {
+		if d.memory[i-1].Size < d.memory[i].Size {
+			t.Fatalf("memory analysis not sorted: %+v", d.memory)
+		}
+	}
+	tt.Frame()
+	if !tt.HasText("Memory Analysis") {
+		t.Fatalf("memory dialog missing: %v", tt.Texts())
+	}
+	a.redisAdminDlg = nil
+	// Slow log loads without error (entries depend on server threshold).
+	a.openRedisAdmin(conn, "slowlog")
+	d = a.redisAdminDlg
+	a.loadRedisAdmin(d)
+	if d.busy || d.errMsg != "" {
+		t.Fatalf("slow log: %+v err=%q", d.slow, d.errMsg)
+	}
+	a.redisAdminDlg = nil
+	// Batch delete matching keys with confirmation.
+	a.openRedisAdmin(conn, "delete")
+	d = a.redisAdminDlg
+	d.pattern = "user:*"
+	a.confirmRedisBatchDelete(d)
+	if a.confirm == nil {
+		t.Fatal("batch delete confirmation missing")
+	}
+	a.confirm.OnConfirm()
+	a.confirm = nil
+	if a.redisAdminDlg != nil {
+		t.Fatalf("batch delete dialog remains: %+v", d)
+	}
+	keys, _, _, err := sess.ScanKeys(context.Background(), "user:*", 0, 50)
+	if err != nil || len(keys) != 0 {
+		t.Fatalf("keys matching user:* remain: %+v %v", keys, err)
+	}
+	// Non-matching keys are preserved.
+	keys, _, _, _ = sess.ScanKeys(context.Background(), "zset:*", 0, 50)
+	if len(keys) == 0 {
+		t.Fatal("unrelated keys were deleted")
+	}
+	// Read-only connection blocks batch delete.
+	conn.cfg.ReadOnly = true
+	a.openRedisAdmin(conn, "delete")
+	d = a.redisAdminDlg
+	d.pattern = "zset:*"
+	a.confirmRedisBatchDelete(d)
+	keys, _, _, _ = sess.ScanKeys(context.Background(), "zset:*", 0, 50)
+	if len(keys) == 0 {
+		t.Fatal("read-only connection deleted keys")
+	}
+	a.redisAdminDlg = nil
+}

@@ -16,3 +16,7 @@ update-keys/
 *.sqlite
 *.sqlite3
 secrets.json
+
+# Local test instance data and UI test screenshots
+/local-test-data/sqlite/
+/local-test-data/ui-test/

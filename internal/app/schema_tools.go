@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"mydb/internal/database"
+	"mydb/internal/sqlutil"
 )
 
 type objectBrowser struct {
@@ -22,6 +23,7 @@ type objectBrowser struct {
 
 type objectEditor struct {
 	connID, ns, kind, name, definition string
+	original                           string
 	editing, busy                      bool
 	errMsg                             string
 }
@@ -166,7 +168,7 @@ func (a *App) objectBrowserDialog(c *ui.Context) {
 								def = ""
 								missingDef = true
 							}
-							ed := &objectEditor{connID: b.connID, ns: o.Namespace, kind: o.Kind, name: o.Name, definition: def, editing: true}
+							ed := &objectEditor{connID: b.connID, ns: o.Namespace, kind: o.Kind, name: o.Name, definition: def, original: def, editing: true}
 							if missingDef {
 								ed.errMsg = a.T("object_definition_missing")
 							}
@@ -238,21 +240,102 @@ func (a *App) saveSchemaObject(b *objectBrowser, e *objectEditor) {
 		e.errMsg = a.T("read_only_hint")
 		return
 	}
-	if strings.Contains(e.definition, "DELIMITER") {
-		e.errMsg = a.T("object_delimiter_hint")
-		return
-	}
 	upper := strings.ToUpper(strings.TrimSpace(e.definition))
 	if e.editing && !strings.HasPrefix(upper, "CREATE") && !strings.HasPrefix(upper, "ALTER") {
 		e.errMsg = a.T("object_full_sql_hint")
 		return
 	}
-	sess, script := conn.sess, e.definition
+	kind := databaseKindOf(conn.cfg)
+	script := e.definition
+	// SQL Server supports CREATE OR ALTER for programmable objects and views.
+	if e.editing && kind == database.SQLServer && strings.HasPrefix(upper, "CREATE ") {
+		script = "CREATE OR ALTER " + strings.TrimSpace(e.definition)[len("CREATE "):]
+		upper = strings.ToUpper(strings.TrimSpace(script))
+	}
+	sess := conn.sess
 	e.busy, e.errMsg = true, ""
 	a.runAsync(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		res := sess.Execute(ctx, script, 0)
+		var resErr error
+		isRoutine := e.kind == "function" || e.kind == "procedure" || e.kind == "trigger"
+		replaceable := strings.Contains(upper, "OR ALTER") || strings.Contains(upper, "OR REPLACE")
+		switch {
+		case strings.Contains(upper, "DELIMITER"):
+			stmts := sqlutil.SplitRestoreScript(script, dialectOf(conn.cfg))
+			for _, stmt := range stmts {
+				if _, err := sess.Exec(ctx, stmt); err != nil {
+					resErr = err
+					break
+				}
+			}
+		case e.editing && kind == database.SQLServer && replaceable:
+			if isRoutine {
+				_, resErr = sess.Exec(ctx, strings.TrimSpace(script))
+			} else {
+				resErr = sess.Execute(ctx, script, 0).Err
+			}
+		case e.editing && isRoutine && !replaceable && (kind == database.SQLite || kind == database.SQLServer):
+			word := "TRIGGER"
+			if kind == database.SQLServer {
+				word = strings.ToUpper(e.kind)
+			}
+			worker := sess.NewEditor()
+			defer worker.Close()
+			run := func(stmt string) error {
+				res, _ := worker.Run(ctx, stmt, 0, false)
+				return res.Err
+			}
+			drop := kind.QuoteQualified(e.ns, e.name)
+			if err := run("BEGIN"); err != nil {
+				resErr = err
+			} else if err := run("DROP " + word + " IF EXISTS " + drop); err != nil {
+				_ = run("ROLLBACK")
+				resErr = err
+			} else if err := run(script); err != nil {
+				_ = run("ROLLBACK")
+				resErr = err
+			} else if err := run("COMMIT"); err != nil {
+				_ = run("ROLLBACK")
+				resErr = err
+			}
+		case e.editing && isRoutine && !replaceable && (kind == database.MySQL || kind == database.MariaDB || kind == database.TiDB || kind == database.OceanBase || kind == database.SingleStore || kind == database.Redshift):
+			word := strings.ToUpper(e.kind)
+			drop := "DROP " + word + " IF EXISTS " + kind.QuoteQualified(e.ns, e.name)
+			if _, err := sess.Exec(ctx, drop); err != nil {
+				resErr = err
+			} else if _, err := sess.Exec(ctx, strings.TrimSpace(script)); err != nil {
+				if strings.TrimSpace(e.original) != "" {
+					_, _ = sess.Exec(ctx, strings.TrimSpace(e.original))
+				}
+				resErr = err
+			}
+		case e.editing && (e.kind == "view" || e.kind == "materialized view") && (kind == database.SQLite || kind == database.SQLServer || kind == database.Redshift) && !replaceable:
+			worker := sess.NewEditor()
+			defer worker.Close()
+			run := func(stmt string) error {
+				res, _ := worker.Run(ctx, stmt, 0, false)
+				return res.Err
+			}
+			drop := kind.QuoteQualified(e.ns, e.name)
+			if err := run("BEGIN"); err != nil {
+				resErr = err
+			} else if err := run("DROP VIEW IF EXISTS " + drop); err != nil {
+				_ = run("ROLLBACK")
+				resErr = err
+			} else if err := run(script); err != nil {
+				_ = run("ROLLBACK")
+				resErr = err
+			} else if err := run("COMMIT"); err != nil {
+				_ = run("ROLLBACK")
+				resErr = err
+			}
+		case isRoutine:
+			_, resErr = sess.Exec(ctx, strings.TrimSpace(script))
+		default:
+			resErr = sess.Execute(ctx, script, 0).Err
+		}
+		res := database.ExecResult{Err: resErr}
 		a.post(func() {
 			if a.objectBrowser != b || b.editor != e {
 				return
@@ -1018,9 +1101,62 @@ func (a *App) foreignKeyCellMenu(tab *Tab, m *ui.Menu, row, dataCol int) {
 					a.applyFilter(dest)
 				}
 			}
-			return
+			break
 		}
 	}
+	for _, inc := range a.incomingForeignKeys(conn, tt.ns, meta.Name) {
+		for i, refCol := range inc.fk.RefColumns {
+			if !strings.EqualFold(refCol, column) || i >= len(inc.fk.Columns) {
+				continue
+			}
+			childCol := inc.fk.Columns[i]
+			childName := inc.table.Name
+			if m.Item(a.Tf("open_referencing", childName)).Chosen() {
+				a.openReferencingRows(conn, inc, childCol, val)
+			}
+		}
+	}
+}
+
+type incomingForeignKey struct {
+	ns    string
+	table *database.Table
+	fk    database.ForeignKey
+}
+
+// incomingForeignKeys finds foreign keys in conn that reference table in ns.
+func (a *App) incomingForeignKeys(conn *Conn, ns, table string) []incomingForeignKey {
+	if conn == nil {
+		return nil
+	}
+	var out []incomingForeignKey
+	for _, n := range conn.namespaces {
+		for _, tb := range n.Tables {
+			for _, fk := range tb.ForeignKeys {
+				if !strings.EqualFold(fk.RefTable, table) {
+					continue
+				}
+				if fk.RefSchema != "" && ns != "" && !strings.EqualFold(fk.RefSchema, ns) {
+					continue
+				}
+				out = append(out, incomingForeignKey{ns: n.Name, table: tb, fk: fk})
+			}
+		}
+	}
+	return out
+}
+
+func (a *App) openReferencingRows(conn *Conn, inc incomingForeignKey, childCol string, val database.Value) {
+	if conn == nil || inc.table == nil || val.Null || val.Binary {
+		return
+	}
+	dest := a.openTableTab(conn.cfg.ID, inc.ns, inc.table.Name)
+	if dest == nil || dest.Table == nil {
+		return
+	}
+	dest.Table.visual = database.Filter{Conditions: []database.Condition{{Column: childCol, Operator: "=", Value: val.Text}}}
+	dest.Table.filter = ""
+	a.applyFilter(dest)
 }
 
 func (a *App) previewTableOp(op *TableOp) string {

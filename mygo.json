@@ -2,7 +2,7 @@
   "name": "MyDB",
   "slug": "mydb",
   "identifier": "dev.mydb.app",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "out": "build",
   "copyright": "© 2026 MyDB",
   "linux": {

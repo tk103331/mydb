@@ -28,7 +28,9 @@ type MongoSession struct {
 // Config.Database is the default database (empty means none); Config.Params
 // becomes URI query parameters such as authSource or replicaSet.
 func OpenMongo(ctx context.Context, cfg Config) (*MongoSession, error) {
-	cfg.Kind = MongoDB
+	if !IsMongoKind(ParseKind(string(cfg.Kind))) {
+		cfg.Kind = MongoDB
+	}
 	cfg = cfg.normalized()
 	host := cfg.Host
 	if host == "" {
@@ -108,7 +110,11 @@ func (s *MongoSession) Version(ctx context.Context) string {
 	if err := s.client.Database("admin").RunCommand(ctx, bson.D{{Key: "buildInfo", Value: 1}}).Decode(&res); err != nil || res.Version == "" {
 		return ""
 	}
-	return "MongoDB " + res.Version
+	label := "MongoDB"
+	if IsMongoKind(s.cfg.Kind) {
+		label = s.cfg.Kind.Label()
+	}
+	return label + " " + res.Version
 }
 
 func (s *MongoSession) database(name string) (*mongo.Database, error) {
@@ -581,4 +587,101 @@ func (s *MongoSession) DeleteDocuments(ctx context.Context, dbName, collName str
 		return 0, err
 	}
 	return res.DeletedCount, nil
+}
+
+// MongoCollectionStats summarizes storage and document count for a collection.
+type MongoCollectionStats struct {
+	Namespace   string `json:"namespace"`
+	Documents   int64  `json:"documents"`
+	DataSize    int64  `json:"dataSize"`
+	StorageSize int64  `json:"storageSize"`
+	IndexSize   int64  `json:"indexSize"`
+	AvgDocSize  int64  `json:"avgDocSize"`
+	Indexes     int64  `json:"indexes"`
+	Capped      bool   `json:"capped,omitempty"`
+	View        bool   `json:"view,omitempty"`
+}
+
+func validateMongoCollection(name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return errors.New("collection name is required")
+	}
+	if strings.ContainsAny(name, "\x00$") {
+		return errors.New("collection name contains invalid characters")
+	}
+	return nil
+}
+
+// CreateCollection creates a collection in dbName.
+func (s *MongoSession) CreateCollection(ctx context.Context, dbName, name string) error {
+	if err := validateMongoCollection(name); err != nil {
+		return err
+	}
+	db, err := s.database(dbName)
+	if err != nil {
+		return err
+	}
+	return db.CreateCollection(ctx, strings.TrimSpace(name))
+}
+
+// DropCollection drops a collection in dbName.
+func (s *MongoSession) DropCollection(ctx context.Context, dbName, name string) error {
+	if err := validateMongoCollection(name); err != nil {
+		return err
+	}
+	db, err := s.database(dbName)
+	if err != nil {
+		return err
+	}
+	return db.Collection(strings.TrimSpace(name)).Drop(ctx)
+}
+
+// RenameCollection renames a collection without dropping an existing target.
+func (s *MongoSession) RenameCollection(ctx context.Context, dbName, oldName, newName string) error {
+	if err := validateMongoCollection(oldName); err != nil {
+		return err
+	}
+	if err := validateMongoCollection(newName); err != nil {
+		return err
+	}
+	oldName, newName = strings.TrimSpace(oldName), strings.TrimSpace(newName)
+	if oldName == newName {
+		return errors.New("the new collection name is the same as the current name")
+	}
+	cmd := bson.D{
+		{Key: "renameCollection", Value: dbName + "." + oldName},
+		{Key: "to", Value: dbName + "." + newName},
+		{Key: "dropTarget", Value: false},
+	}
+	return s.client.Database("admin").RunCommand(ctx, cmd).Err()
+}
+
+// CollectionStats reads collStats for a collection.
+func (s *MongoSession) CollectionStats(ctx context.Context, dbName, name string) (MongoCollectionStats, error) {
+	if err := validateMongoCollection(name); err != nil {
+		return MongoCollectionStats{}, err
+	}
+	db, err := s.database(dbName)
+	if err != nil {
+		return MongoCollectionStats{}, err
+	}
+	var raw struct {
+		Namespace   string `bson:"ns"`
+		Count       int64  `bson:"count"`
+		Size        int64  `bson:"size"`
+		StorageSize int64  `bson:"storageSize"`
+		TotalIndex  int64  `bson:"totalIndexSize"`
+		AvgObjSize  int64  `bson:"avgObjSize"`
+		NIndexes    int64  `bson:"nindexes"`
+		Capped      bool   `bson:"capped"`
+	}
+	if err := db.RunCommand(ctx, bson.D{{Key: "collStats", Value: strings.TrimSpace(name)}}).Decode(&raw); err != nil {
+		return MongoCollectionStats{}, err
+	}
+	return MongoCollectionStats{
+		Namespace: raw.Namespace, Documents: raw.Count, DataSize: raw.Size,
+		StorageSize: raw.StorageSize, IndexSize: raw.TotalIndex, AvgDocSize: raw.AvgObjSize,
+		Indexes: raw.NIndexes, Capped: raw.Capped,
+	}, nil
 }

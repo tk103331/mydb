@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/csv"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -31,6 +34,7 @@ type ImportDialog struct {
 	path        string
 	data        []byte
 	xlsx        bool   // Excel workbook instead of delimited text
+	jsonMode    bool   // JSON / JSON Lines records
 	sheetName   string // first worksheet name for xlsx
 	delimiter   rune
 	header      bool
@@ -121,6 +125,85 @@ func matchTableColumn(cols []database.Column, name string) int {
 	return -1
 }
 
+// parseJSONImport reads a JSON array of objects or JSON Lines records and
+// converts them into header + string rows for the shared import mapper.
+func parseJSONImport(data []byte) ([][]string, error) {
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF}))
+	if len(trimmed) == 0 {
+		return nil, errors.New("empty JSON file")
+	}
+	var objects []map[string]any
+	if trimmed[0] == '[' {
+		dec := json.NewDecoder(bytes.NewReader(trimmed))
+		dec.UseNumber()
+		if err := dec.Decode(&objects); err != nil {
+			return nil, err
+		}
+	} else {
+		dec := json.NewDecoder(bytes.NewReader(trimmed))
+		dec.UseNumber()
+		for {
+			var obj map[string]any
+			err := dec.Decode(&obj)
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return nil, fmt.Errorf("invalid JSON record %d: %w", len(objects)+1, err)
+			}
+			if obj == nil {
+				return nil, fmt.Errorf("JSON record %d is not an object", len(objects)+1)
+			}
+			objects = append(objects, obj)
+		}
+	}
+	if len(objects) == 0 {
+		return nil, errors.New("JSON file contains no objects")
+	}
+	keySet := map[string]bool{}
+	for _, obj := range objects {
+		for k := range obj {
+			keySet[k] = true
+		}
+	}
+	keys := make([]string, 0, len(keySet))
+	for k := range keySet {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	if len(keys) == 0 {
+		return nil, errors.New("JSON objects have no fields")
+	}
+	rows := make([][]string, 0, len(objects)+1)
+	rows = append(rows, keys)
+	for _, obj := range objects {
+		row := make([]string, len(keys))
+		for i, k := range keys {
+			v, ok := obj[k]
+			if !ok || v == nil {
+				row[i] = ""
+				continue
+			}
+			switch x := v.(type) {
+			case string:
+				row[i] = x
+			case json.Number:
+				row[i] = x.String()
+			case bool:
+				row[i] = fmt.Sprint(x)
+			default:
+				b, err := json.Marshal(x)
+				if err != nil {
+					return nil, err
+				}
+				row[i] = string(b)
+			}
+		}
+		rows = append(rows, row)
+	}
+	return rows, nil
+}
+
 func normalizeImportHeader(rec []string, width int) []string {
 	cols := make([]string, 0, width)
 	for i := 0; i < width; i++ {
@@ -146,7 +229,14 @@ func refreshImportDerived(dlg *ImportDialog) {
 	dlg.match = nil
 	dlg.dataRows = 0
 	var recs [][]string
-	if dlg.xlsx {
+	if dlg.jsonMode {
+		rows, err := parseJSONImport(dlg.data)
+		if err != nil {
+			dlg.parseErr = err.Error()
+			return
+		}
+		recs = rows
+	} else if dlg.xlsx {
 		sheet, rows, err := xlsx.Parse(dlg.data)
 		if err != nil {
 			dlg.parseErr = err.Error()
@@ -269,7 +359,7 @@ func (a *App) promptImportCSV(tab *Tab) {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:  parent,
 			Title:   title,
-			Filters: []mygo.FileFilter{{Name: "CSV or Excel", Extensions: []string{"csv", "tsv", "txt", "xlsx", "xlsm"}}},
+			Filters: []mygo.FileFilter{{Name: "CSV, JSON or Excel", Extensions: []string{"csv", "tsv", "txt", "json", "jsonl", "xlsx", "xlsm"}}},
 		})
 		if err != nil || len(paths) == 0 {
 			return
@@ -327,17 +417,20 @@ func (a *App) openImportData(tabID, path string, data []byte, readErr error) {
 	}
 	ext := strings.ToLower(filepath.Ext(path))
 	xlsxMode := ext == ".xlsx" || ext == ".xlsm"
+	jsonMode := ext == ".json" || ext == ".jsonl"
 	dlg := &ImportDialog{
-		tabID:     tabID,
-		connID:    tt.connID,
-		ns:        tt.ns,
-		tableName: meta.Name,
-		tableCols: append([]database.Column(nil), meta.Columns...),
-		path:      path,
-		data:      data,
-		xlsx:      xlsxMode,
-		delimiter: detectDelimiter(data, path),
-		header:    true,
+		tabID:       tabID,
+		connID:      tt.connID,
+		ns:          tt.ns,
+		tableName:   meta.Name,
+		tableCols:   append([]database.Column(nil), meta.Columns...),
+		path:        path,
+		data:        data,
+		xlsx:        xlsxMode,
+		jsonMode:    jsonMode,
+		delimiter:   detectDelimiter(data, path),
+		header:      true,
+		emptyAsNull: jsonMode,
 	}
 	refreshImportDerived(dlg)
 	a.importDlg = dlg
@@ -366,7 +459,12 @@ func (a *App) importDialog(c *ui.Context) {
 
 			// Options.
 			ui.Row(c).Gap(14).AlignItems(ui.Center).Children(func() {
-				if dlg.xlsx {
+				if dlg.jsonMode {
+					ui.Column(c).Shrink(0).Gap(4).Children(func() {
+						ui.Text(c, a.T("import_format")).FontSize(12).FontWeight(550).TextColor(t.TextMuted)
+						ui.Text(c, a.T("import_json_info")).FontSize(12).SingleLine()
+					})
+				} else if dlg.xlsx {
 					ui.Column(c).Shrink(0).Gap(4).Children(func() {
 						ui.Text(c, a.T("import_format")).FontSize(12).FontWeight(550).TextColor(t.TextMuted)
 						sheet := dlg.sheetName
@@ -402,12 +500,14 @@ func (a *App) importDialog(c *ui.Context) {
 						}
 					})
 				}
-				hdr := dlg.header
-				ui.Checkbox(c, &hdr, a.T("import_header"))
-				if hdr != dlg.header {
-					dlg.header = hdr
-					dlg.errMsg = ""
-					refreshImportDerived(dlg)
+				if !dlg.jsonMode {
+					hdr := dlg.header
+					ui.Checkbox(c, &hdr, a.T("import_header"))
+					if hdr != dlg.header {
+						dlg.header = hdr
+						dlg.errMsg = ""
+						refreshImportDerived(dlg)
+					}
 				}
 				ui.Checkbox(c, &dlg.emptyAsNull, a.T("import_empty_null"))
 			})

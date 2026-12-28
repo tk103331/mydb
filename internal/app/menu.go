@@ -54,6 +54,16 @@ func (a *App) BuildMenu(lang string) *mygo.Menu {
 			{ID: "save-sql-as", Label: tr("menu_save_sql_as"), Accelerator: "CmdOrCtrl+Shift+S", Click: click(func() { a.saveActiveQuery(true) })},
 			mygo.Separator(),
 			{ID: "new-connection-2", Label: tr("menu_new_connection"), Accelerator: "CmdOrCtrl+Shift+N", Click: click(func() { a.openConnDialog("") })},
+			{ID: "import-config", Label: tr("cmd_import_config"), Click: click(func() {
+				if a.overlayClosed() {
+					a.promptImportConfig()
+				}
+			})},
+			{ID: "export-config", Label: tr("cmd_export_config"), Click: click(func() {
+				if a.overlayClosed() {
+					a.promptExportConfig()
+				}
+			})},
 			{ID: "close-tab", Label: tr("menu_close_tab"), Accelerator: "CmdOrCtrl+W", Click: click(func() { a.requestCloseTabOrWindow() })},
 			mygo.Separator(),
 			{ID: "refresh", Label: tr("menu_refresh"), Accelerator: "CmdOrCtrl+R", Click: click(func() { a.refreshActive() })},
@@ -83,14 +93,12 @@ func (a *App) changeLanguage(tag string) {
 	a.localePref = tag
 	a.persistSettings()
 	mygo.App.SetLocale(tag)
-	lang := a.lang
 	if tag != "" {
-		lang = langOf(tag)
-	} else {
-		lang = langOf(mygo.App.Locale())
+		lang := langOf(tag)
+		a.lang = lang
+		a.menuLang = lang
+		mygo.App.SetMenu(a.BuildMenu(lang))
 	}
-	a.lang = lang
-	mygo.App.SetMenu(a.BuildMenu(lang))
 	a.invalidate()
 }
 
@@ -112,9 +120,8 @@ func (a *App) InitialMenu() *mygo.Menu {
 	lang := a.lang
 	if a.localePref != "" {
 		lang = langOf(a.localePref)
-	} else if locale := mygo.App.Locale(); locale != "" {
-		lang = langOf(locale)
 	}
+	a.menuLang = lang
 	return a.BuildMenu(lang)
 }
 

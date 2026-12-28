@@ -92,6 +92,9 @@ func (a *App) tableView(c *ui.Context, tab *Tab) {
 				if m.Item(a.T("export_json")).Chosen() {
 					a.exportTableAsync(tab.ID, "json")
 				}
+				if m.Item(a.T("export_xlsx")).Chosen() {
+					a.exportTableAsync(tab.ID, "xlsx")
+				}
 				m.Separator()
 				if m.Item(a.T("cmd_import_csv")).Disabled(!a.importAllowed(conn, meta)).Chosen() {
 					a.promptImportCSV(tab)
@@ -377,7 +380,7 @@ func (a *App) structureView(c *ui.Context, tab *Tab, conn *Conn, meta *database.
 		sectionTitleExtra(ic, title, metaText, nil)
 	}
 	canOps := supportsTableOps(conn)
-	canIndex := canOps && databaseKindOf(conn.cfg) != database.ClickHouse
+	canIndex := canOps && databaseKindOf(conn.cfg) != database.ClickHouse && databaseKindOf(conn.cfg) != database.Redshift
 
 	ui.Scroll(c).Grow(1).FillWidth().Padding(18, 20, 28, 20).Gap(20).Children(func() {
 		// Columns.
@@ -525,6 +528,24 @@ func (a *App) structureView(c *ui.Context, tab *Tab, conn *Conn, meta *database.
 							if ui.Button(c, a.T("delete")).Padding(2, 7).Height(24).FontSize(11).Disabled(!canIndex || databaseKindOf(conn.cfg) == database.SQLite).Clicked() {
 								a.askDropConstraint(tab, fk.Name)
 							}
+						}
+					})
+				}
+			}
+			incoming := a.incomingForeignKeys(conn, tt.ns, meta.Name)
+			if len(incoming) > 0 {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).PaddingTop(4).Children(func() {
+					ui.Icon(c, icChevron).Size(13, 13).TextColor(t.Accent)
+					ui.Text(c, a.T("referenced_by")).FontSize(13).FontWeight(650)
+					ui.Textf(c, "%d", len(incoming)).FontSize(11).TextColor(t.TextMuted)
+				})
+				for _, inc := range incoming {
+					child := inc.table.Name
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(7, 10).Radius(7).Background(t.Surface).Children(func() {
+						ui.Text(c, child).FontSize(12).FontWeight(550).Width(140).SingleLine().Tooltip(child)
+						ui.Text(c, "("+strings.Join(inc.fk.Columns, ", ")+") → "+meta.Name+" ("+strings.Join(inc.fk.RefColumns, ", ")+")").FontSize(11.5).TextColor(t.TextMuted).Grow(1).SingleLine()
+						if ui.Button(c, a.T("open")).Padding(2, 7).Height(24).FontSize(11).Clicked() {
+							a.openTableTab(conn.cfg.ID, inc.ns, child)
 						}
 					})
 				}

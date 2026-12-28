@@ -12,47 +12,47 @@ import (
 
 // Column describes a table or view column.
 type Column struct {
-	Name          string
-	Type          string
-	Nullable      bool
-	Default       string
-	HasDefault    bool
-	PrimaryKey    bool
-	AutoIncrement bool
-	Generated     bool // computed column: omitted from INSERT dumps and row inserts
-	Comment       string
-	Position      int
+	Name          string `json:"name"`
+	Type          string `json:"type"`
+	Nullable      bool   `json:"nullable"`
+	Default       string `json:"default,omitempty"`
+	HasDefault    bool   `json:"hasDefault,omitempty"`
+	PrimaryKey    bool   `json:"primaryKey,omitempty"`
+	AutoIncrement bool   `json:"autoIncrement,omitempty"`
+	Generated     bool   `json:"generated,omitempty"` // computed column: omitted from INSERT dumps and row inserts
+	Comment       string `json:"comment,omitempty"`
+	Position      int    `json:"position"`
 }
 
 // Index describes an index or unique constraint on a table.
 type Index struct {
-	Name       string
-	Columns    []string
-	Unique     bool
-	Primary    bool
-	Definition string
+	Name       string   `json:"name"`
+	Columns    []string `json:"columns,omitempty"`
+	Unique     bool     `json:"unique,omitempty"`
+	Primary    bool     `json:"primary,omitempty"`
+	Definition string   `json:"definition,omitempty"`
 }
 
 // Table describes a table or view and its columns.
 type Table struct {
-	Namespace      string
-	Name           string
-	IsView         bool
-	Columns        []Column
-	PrimaryKey     []string
-	PrimaryKeyName string
-	Indexes        []Index
-	ForeignKeys    []ForeignKey
-	Checks         []CheckConstraint
-	DDL            string
-	RowCount       int64 // server's estimate, 0 when unknown
-	Comment        string
+	Namespace      string            `json:"namespace"`
+	Name           string            `json:"name"`
+	IsView         bool              `json:"isView,omitempty"`
+	Columns        []Column          `json:"columns"`
+	PrimaryKey     []string          `json:"primaryKey,omitempty"`
+	PrimaryKeyName string            `json:"primaryKeyName,omitempty"`
+	Indexes        []Index           `json:"indexes,omitempty"`
+	ForeignKeys    []ForeignKey      `json:"foreignKeys,omitempty"`
+	Checks         []CheckConstraint `json:"checks,omitempty"`
+	DDL            string            `json:"ddl,omitempty"`
+	RowCount       int64             `json:"rowCount,omitempty"` // server's estimate, 0 when unknown
+	Comment        string            `json:"comment,omitempty"`
 }
 
 // Namespace is a database (MySQL, SQLite) or schema (PostgreSQL).
 type Namespace struct {
-	Name   string
-	Tables []*Table
+	Name   string   `json:"name"`
+	Tables []*Table `json:"tables"`
 }
 
 // Qualified returns the quoted, namespace-qualified table name for k.
@@ -91,12 +91,24 @@ func (s *Session) Inspect(ctx context.Context) ([]Namespace, error) {
 	var nss []Namespace
 	var err error
 	switch s.kind {
-	case SQLite:
+	case SQLite, LibSQL:
 		nss, err = s.inspectSQLite(ctx)
-	case MySQL, MariaDB:
+	case MySQL, MariaDB, OceanBase, SingleStore, StarRocks, Doris:
 		nss, err = s.inspectMySQL(ctx)
-	case Postgres:
+	case Postgres, YugabyteDB, TimescaleDB:
 		nss, err = s.inspectPostgres(ctx)
+	case Redshift, Greenplum, CrateDB, Materialize, RisingWave, Snowflake, Trino, Presto, Databricks, Athena:
+		nss, err = s.inspectInfoSchema(ctx)
+	case Vertica:
+		nss, err = s.inspectVertica(ctx)
+	case HANA:
+		nss, err = s.inspectHANA(ctx)
+	case Firebird:
+		nss, err = s.inspectFirebird(ctx)
+	case Exasol:
+		nss, err = s.inspectExasol(ctx)
+	case MonetDB:
+		nss, err = s.inspectMonetDB(ctx)
 	case CockroachDB:
 		nss, err = s.inspectCockroach(ctx)
 	case SQLServer:
@@ -617,9 +629,9 @@ func (s *Session) DDL(ctx context.Context, t *Table) (string, error) {
 		return "", fmt.Errorf("no table")
 	}
 	switch s.kind {
-	case SQLite:
+	case SQLite, LibSQL:
 		return t.DDL, nil
-	case Postgres:
+	case Postgres, YugabyteDB, TimescaleDB:
 		if !t.IsView {
 			if t.DDL != "" {
 				return t.DDL, nil
@@ -648,6 +660,25 @@ func (s *Session) DDL(ctx context.Context, t *Table) (string, error) {
 			return buildOracleDDL(t), nil
 		}
 		return s.oracleViewDDL(ctx, t)
+	case Redshift, Greenplum, CrateDB, Materialize, RisingWave, Snowflake, Trino, Presto, Vertica, HANA, Databricks, Exasol, MonetDB, Athena:
+		if !t.IsView {
+			if t.DDL != "" {
+				return t.DDL, nil
+			}
+			return buildDDLForKind(s.kind, t), nil
+		}
+		if t.DDL != "" {
+			return t.DDL, nil
+		}
+		return "", fmt.Errorf("%s view definition unavailable", s.kind.Label())
+	case Firebird:
+		if t.DDL != "" {
+			return t.DDL, nil
+		}
+		if t.IsView {
+			return "", fmt.Errorf("Firebird view definition unavailable")
+		}
+		return buildFirebirdDDL(t), nil
 	case CockroachDB:
 		if !t.IsView {
 			if t.DDL != "" {
@@ -656,7 +687,7 @@ func (s *Session) DDL(ctx context.Context, t *Table) (string, error) {
 			return buildCockroachDDL(t), nil
 		}
 		return s.cockroachViewDDL(ctx, t)
-	case MySQL, MariaDB, TiDB, ClickHouse:
+	case MySQL, MariaDB, TiDB, OceanBase, SingleStore, StarRocks, Doris, ClickHouse:
 		if t.DDL != "" {
 			return t.DDL, nil
 		}

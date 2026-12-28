@@ -87,6 +87,8 @@ func (a *App) tabDescription(tab *Tab) string {
 		name = tab.Table.ns + "." + tab.Table.tableName
 	case tab.Mongo != nil:
 		name = tab.Mongo.db + "." + tab.Mongo.collection
+	case tab.ES != nil:
+		name = tab.ES.index
 	case tab.Query != nil && tab.Query.filePath != "":
 		name = tab.Query.filePath
 	case tab.Redis != nil:
@@ -107,6 +109,8 @@ func (a *App) newTabLabel() string {
 		return a.T("redis_console_new")
 	case conn.isMongo():
 		return a.T("mongo_browse")
+	case conn.isES():
+		return a.T("es_browse")
 	default:
 		return a.T("new_query_tab")
 	}

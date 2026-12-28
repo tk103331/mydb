@@ -1,0 +1,30 @@
+{"index": {"_index": "orders", "_id": "1"}}
+{"order_id": 1, "user_id": 1, "product_name": "Mechanical Keyboard", "amount": 69.9, "status": "paid", "created_at": "2025-06-02T10:15:00Z"}
+{"index": {"_index": "orders", "_id": "2"}}
+{"order_id": 2, "user_id": 1, "product_name": "USB-C Hub", "amount": 39.5, "status": "paid", "created_at": "2025-06-05T15:20:00Z"}
+{"index": {"_index": "orders", "_id": "3"}}
+{"order_id": 3, "user_id": 2, "product_name": "27-inch Monitor", "amount": 299.0, "status": "shipped", "created_at": "2025-06-07T09:10:00Z"}
+{"index": {"_index": "orders", "_id": "4"}}
+{"order_id": 4, "user_id": 3, "product_name": "Wireless Mouse", "amount": 25.0, "status": "pending", "created_at": "2025-06-09T12:00:00Z"}
+{"index": {"_index": "orders", "_id": "5"}}
+{"order_id": 5, "user_id": 4, "product_name": "Standing Desk", "amount": 459.0, "status": "paid", "created_at": "2025-06-11T14:45:00Z"}
+{"index": {"_index": "orders", "_id": "6"}}
+{"order_id": 6, "user_id": 4, "product_name": "Laptop Stand", "amount": 45.0, "status": "paid", "created_at": "2025-06-11T14:50:00Z"}
+{"index": {"_index": "orders", "_id": "7"}}
+{"order_id": 7, "user_id": 5, "product_name": "Noise Cancelling Headphones", "amount": 199.0, "status": "shipped", "created_at": "2025-06-13T17:30:00Z"}
+{"index": {"_index": "orders", "_id": "8"}}
+{"order_id": 8, "user_id": 6, "product_name": "Webcam 720p", "amount": 49.0, "status": "cancelled", "created_at": "2025-06-15T11:15:00Z"}
+{"index": {"_index": "orders", "_id": "9"}}
+{"order_id": 9, "user_id": 7, "product_name": "External SSD 1TB", "amount": 119.0, "status": "paid", "created_at": "2025-06-17T13:05:00Z"}
+{"index": {"_index": "orders", "_id": "10"}}
+{"order_id": 10, "user_id": 8, "product_name": "Ergonomic Chair", "amount": 329.0, "status": "shipped", "created_at": "2025-06-19T08:25:00Z"}
+{"index": {"_index": "orders", "_id": "11"}}
+{"order_id": 11, "user_id": 8, "product_name": "Desk Lamp", "amount": 35.0, "status": "paid", "created_at": "2025-06-19T08:30:00Z"}
+{"index": {"_index": "orders", "_id": "12"}}
+{"order_id": 12, "user_id": 9, "product_name": "Phone Case", "amount": 15.0, "status": "pending", "created_at": "2025-06-21T19:40:00Z"}
+{"index": {"_index": "orders", "_id": "13"}}
+{"order_id": 13, "user_id": 10, "product_name": "Bluetooth Speaker", "amount": 79.0, "status": "paid", "created_at": "2025-06-23T10:00:00Z"}
+{"index": {"_index": "orders", "_id": "14"}}
+{"order_id": 14, "user_id": 2, "product_name": "HDMI Cable", "amount": 12.5, "status": "paid", "created_at": "2025-06-24T16:15:00Z"}
+{"index": {"_index": "orders", "_id": "15"}}
+{"order_id": 15, "user_id": 5, "product_name": "Power Bank 20000mAh", "amount": 59.0, "status": "shipped", "created_at": "2025-06-26T09:55:00Z"}

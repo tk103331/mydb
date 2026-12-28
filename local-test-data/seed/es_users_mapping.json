@@ -1,0 +1,49 @@
+{
+  "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+  },
+  "mappings": {
+    "properties": {
+      "user_id": {
+        "type": "long"
+      },
+      "name": {
+        "type": "text",
+        "fields": {
+          "keyword": {
+            "type": "keyword"
+          }
+        }
+      },
+      "email": {
+        "type": "keyword"
+      },
+      "age": {
+        "type": "integer"
+      },
+      "city": {
+        "type": "keyword"
+      },
+      "active": {
+        "type": "boolean"
+      },
+      "tags": {
+        "type": "keyword"
+      },
+      "address": {
+        "properties": {
+          "country": {
+            "type": "keyword"
+          },
+          "city": {
+            "type": "keyword"
+          }
+        }
+      },
+      "created_at": {
+        "type": "date"
+      }
+    }
+  }
+}

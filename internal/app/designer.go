@@ -35,7 +35,7 @@ func (a *App) openNewTableDialog(conn *Conn, ns string) {
 	}
 	switch kind {
 	case database.SQLite, database.MySQL, database.MariaDB, database.TiDB, database.Postgres,
-		database.CockroachDB, database.SQLServer, database.Oracle, database.ClickHouse:
+		database.CockroachDB, database.Redshift, database.YugabyteDB, database.TimescaleDB, database.Greenplum, database.OceanBase, database.SingleStore, database.SQLServer, database.Oracle, database.ClickHouse:
 	default:
 		a.notify(a.Tf("new_table_unsupported", kind.Label()))
 		return
@@ -229,7 +229,7 @@ func (a *App) canCreateTable(conn *Conn) bool {
 	}
 	switch databaseKindOf(conn.cfg) {
 	case database.SQLite, database.MySQL, database.MariaDB, database.TiDB, database.Postgres,
-		database.CockroachDB, database.SQLServer, database.Oracle, database.ClickHouse:
+		database.CockroachDB, database.Redshift, database.YugabyteDB, database.TimescaleDB, database.Greenplum, database.OceanBase, database.SingleStore, database.SQLServer, database.Oracle, database.ClickHouse:
 		return true
 	}
 	return false

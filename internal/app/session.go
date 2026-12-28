@@ -56,6 +56,14 @@ func (a *App) snapshotSession() store.SessionState {
 				Namespace: t.Mongo.db, Table: t.Mongo.collection, Subview: t.Mongo.subview,
 				SQL: t.Mongo.appliedFilter,
 			}
+		case t.ES != nil:
+			if _, ok := a.conns[t.ES.connID]; !ok {
+				continue
+			}
+			ts = store.TabState{
+				Kind: "es", ConnectionID: t.ES.connID, Title: t.Title,
+				Namespace: t.ES.index, Subview: t.ES.subview, SQL: t.ES.appliedFilter,
+			}
 		default:
 			continue
 		}
@@ -179,6 +187,23 @@ func (a *App) restoreSession(sess store.SessionState) {
 					pageSize: 50, pageSizeStr: "50", loading: true,
 				},
 			}
+		case "es":
+			conn, ok := a.conns[ts.ConnectionID]
+			if !ok || !conn.isES() || ts.Namespace == "" {
+				continue
+			}
+			title := ts.Title
+			if title == "" {
+				title = ts.Namespace
+			}
+			tab = &Tab{
+				ID: a.nextTabID(), Kind: tabES, Title: title,
+				ES: &ESTab{
+					connID: ts.ConnectionID, index: ts.Namespace,
+					subview: ts.Subview, filter: ts.SQL, appliedFilter: ts.SQL,
+					pageSize: 50, pageSizeStr: "50", loading: true,
+				},
+			}
 		default:
 			continue
 		}
@@ -271,6 +296,10 @@ func (a *App) markRestoredTabsLazy(attempted map[string]bool) {
 		if tab.Mongo != nil && tab.Mongo.loading && tab.Mongo.result == nil {
 			tab.Mongo.loading = false
 			tab.Mongo.errMsg = a.T("connection_not_ready")
+		}
+		if tab.ES != nil && tab.ES.loading && tab.ES.result == nil {
+			tab.ES.loading = false
+			tab.ES.errMsg = a.T("connection_not_ready")
 		}
 	}
 }

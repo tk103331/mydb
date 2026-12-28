@@ -4,6 +4,134 @@ All notable changes to MyDB are documented in this file. The section of the
 current version is included in the release notes of updates built with
 `go tool mygo build`.
 
+## 0.6.0
+
+### Database engines
+
+- **Twenty-six additional engines**: added protocol-compatible engines using
+  the existing pure-Go PostgreSQL (`pgx`), MySQL, Redis and MongoDB drivers —
+  Amazon Redshift, YugabyteDB, OceanBase, SingleStore, StarRocks, Doris,
+  Greenplum, TimescaleDB, CrateDB, Materialize, RisingWave, Valkey, FerretDB
+  and Amazon DocumentDB — plus dedicated pure-Go drivers for Snowflake
+  (`gosnowflake`), Firebird (`firebirdsql`), Trino (`trino-go-client`), Presto
+  (`prestodb/presto-go-client`), Vertica (`vertica-sql-go`), SAP HANA
+  (`SAP/go-hdb`), Databricks SQL (`databricks-sql-go`), Exasol
+  (`exasol-driver-go`), MonetDB (`MonetDB-Go/v2`), libSQL/Turso
+  (`libsql-client-go`) and Amazon Athena (`athenadriver`), plus HTTP REST
+  Elasticsearch/OpenSearch support (index browser, Query DSL search, mapping,
+  document CRUD, index management), bringing MyDB to thirty-seven engines. Includes
+  engine-picker defaults, ports, SSL modes and icons; Redshift
+  `information_schema` inspection and `CANCEL` activity support; PostgreSQL/
+  MySQL-compatible inspection, paging, editing, DDL helpers, dumps,
+  users/permissions, diff and dashboard paths; engine-specific table-designer
+  types and identity SQL; Redis-protocol Valkey support; MongoDB-protocol
+  FerretDB/DocumentDB support with TLS by default for DocumentDB; and
+  Firebird `RDB$`, Vertica `v_catalog`, SAP HANA/Exasol `SYS`, MonetDB `sys`,
+  SQLite-compatible libSQL and `information_schema` inspectors for the
+  dedicated-driver engines.
+
+### Configuration and localization
+
+- **Configuration import/export**: export saved connections and preferences as
+  portable JSON (passwords and SSH secrets omitted by default; CLI supports
+  `--include-secrets`) and import MyDB exports, `mydb.json` files, connection
+  arrays or single connection objects from Settings, the File menu, the command
+  palette or `mydb config import`. Import validates every connection first,
+  asks for confirmation, updates matching IDs, preserves locally stored
+  passwords when omitted, applies preferences such as theme/language/editor
+  options, and reports counts/errors.
+- **Settings layout**: reorganized the Settings dialog into a responsive
+  two-column card layout — appearance, SQL editor/execution and behavior on
+  the left; updates, data directory and configuration import/export on the
+  right — with a compact header and a single Done action.
+- **English / Simplified Chinese switching**: keep the language chooser in
+  Settings and the application menu, add a one-click status-bar toggle, honor
+  an explicit saved language over the system locale, and translate the
+  MongoDB drop-collection menu label.
+- **Connection dialog alignment**: host and port now share one aligned row in
+  the connection dialog.
+
+### CLI and MCP integrations
+
+- **Headless CLI**: `mydb connections`, `schema`, `query`, `dump` and `mcp`.
+  Supports text, CSV and JSON output, reads SQL from arguments or stdin, uses
+  saved connections and SSH tunnels, requires `--write` for non-read-only SQL,
+  and always enforces read-only connections.
+- **MCP Server**: `mydb mcp` exposes stdio JSON-RPC tools for listing
+  connections, inspecting schema/objects, read-only SQL queries, execution
+  plans and paginated table samples. Writes require both `--allow-write` and
+  per-call `allow_write=true`, and remain blocked on read-only connections.
+- **SQL restore and server activity**: Restore SQL backups from the connection
+  menu or CLI with statement progress, cancellation and stop-on-error; inspect
+  active sessions and kill server sessions on supported engines after
+  confirmation.
+- **Users and permissions**: list database users/roles, create and drop users,
+  and grant/revoke privileges with per-engine SQL previews (MySQL, MariaDB,
+  TiDB, OceanBase, SingleStore, PostgreSQL, CockroachDB, YugabyteDB,
+  TimescaleDB, Greenplum, Redshift, SQL Server, Oracle and ClickHouse).
+- **Better object editing**: routine definitions now include full CREATE
+  statements on PostgreSQL, MySQL/MariaDB/TiDB and Oracle; programmable objects
+  are sent as single statements (including SQL Server CREATE OR ALTER and
+  MySQL DELIMITER scripts); SQLite/SQL Server views and SQLite routines are
+  replaced transactionally so a failed edit keeps the previous definition.
+- **Cross-connection data transfer**: Transfer Data copies rows between saved
+  SQL connections/namespaces (same or different engines), supports automatic
+  target-table creation, case-insensitive column mapping, optional source
+  WHERE filter, batch commits, progress, cancellation and production/read-only
+  destination protection.
+- **User grants viewer**: inspect explicit grants and role memberships per
+  engine from Users & Permissions.
+- **Table and schema diff/migration**: compare either a single source/target
+  table or entire schemas (same or different connection), listing added,
+  changed, and removed columns, primary keys, indexes, foreign keys, CHECK
+  constraints, missing/extra tables and views. Preview migration SQL, open it
+  in the SQL editor, copy it or apply it to the destination after
+  confirmation. SQLite rebuild-required changes are flagged as manual instead
+  of emitting unsafe SQL.
+- **Bidirectional foreign-key navigation**: structure view lists tables that
+  reference the current table, and right-clicking a referenced column value
+  can open child tables filtered to rows referencing that value.
+- **Excel XLSX export**: query results and streamed table exports can be saved
+  as standard `.xlsx` workbooks with bold header row, inline strings and typed
+  numeric/boolean cells; supports very large tables without loading all rows.
+- **Redis administration tools**: memory analysis of matching keys with sizes
+  and TTLs, slow log viewer, and confirmed batch deletion by key pattern with
+  progress, cancellation-safe scanning, read-only guards and key list refresh.
+- **MongoDB collection management**: create, rename and drop collections from
+  the sidebar with confirmation/read-only guards, view collection statistics
+  (documents, data/storage/index sizes, average document size, index count) and
+  keep open collection tabs synchronized when renaming.
+- **JSON import and password management**: import JSON arrays or JSON Lines
+  into tables using the existing column mapping and transaction workflow, and
+  change local user passwords from Users & Permissions where supported.
+- **Server information dashboard**: inspect server version, current user and
+  database, uptime, active connections, memory/operations metrics and
+  database/tablespace/storage usage for SQL engines, MongoDB and Redis.
+- **Table data sync**: after comparing table data, generate a sync plan
+  containing DELETE/UPDATE/INSERT statements, copy the SQL, or apply it to the
+  destination in one transaction after confirmation with read-only and
+  production guards.
+- **Table data comparison**: compare rows of two tables (same or different
+  connection/namespace) by chosen key columns, reporting matched rows, changed
+  values with before/after fields, rows missing in destination and extra rows
+  in destination, with TSV report copy.
+- **Query parameters**: SQL editors detect `{{name}}` placeholders outside
+  strings and comments, show a parameter dialog before Run/Run Current/Explain,
+  support Text (quoted and escaped), Number (validated), Raw SQL and NULL
+  values, and preview the substituted SQL before execution.
+- **Streaming table export**: CSV and JSON table exports now stream rows
+  directly to disk without the previous 100,000-row cap or full-result memory
+  buffering, with a longer background timeout.
+### Verification
+
+- Full no-cgo test suite including headless UI tests for configuration
+  import/export, language switching, settings layout, connection dialog layout
+  and all database browsers; `go vet`, `gofmt` and cross-builds for macOS,
+  Windows and Linux.
+- Live UI verification against SQLite, MySQL, PostgreSQL, Elasticsearch, Redis
+  and MongoDB local instances, including read-only seed-data checks and
+  temporary-resource CRUD cleanup.
+
 ## 0.5.0
 
 ### Transactions and data safety

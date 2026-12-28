@@ -89,11 +89,15 @@ func (a *App) welcomeEngines(c *ui.Context, width float32) {
 	capacity := max(1, int(width/88))
 	rows := (n + capacity - 1) / capacity
 	columns := (n + rows - 1) / rows
+	btnHeight, iconSize, btnGap, fontSize := float32(78), float32(32), float32(9), float32(11.5)
+	if width < 700 {
+		btnHeight, iconSize, btnGap, fontSize = 56, 24, 5, 10.5
+	}
 	ui.Column(c).Gap(8).Children(func() {
 		ui.Text(c, a.T("welcome_engines")).FontSize(13).FontWeight(600)
 		ui.Grid(c).Columns(columns).Gap(4).Children(func() {
 			for _, kind := range database.AllKinds {
-				btn := ui.Button(c, "").Label(kind.Label()).Column().Height(78).Padding(6, 0).Gap(9).
+				btn := ui.Button(c, "").Label(kind.Label()).Column().Height(btnHeight).Padding(4, 0).Gap(btnGap).
 					Center().Radius(9).Border(0, ui.Transparent).Background(ui.Transparent)
 				if btn.Pressed() {
 					btn.Background(t.SurfacePressed)
@@ -101,8 +105,8 @@ func (a *App) welcomeEngines(c *ui.Context, width float32) {
 					btn.Background(t.SurfaceHover)
 				}
 				btn.Children(func() {
-					engineIcon(c, kind, 32)
-					ui.Text(c, kind.Label()).SingleLine().FontSize(11.5).FontWeight(500)
+					engineIcon(c, kind, iconSize)
+					ui.Text(c, kind.Label()).SingleLine().FontSize(fontSize).FontWeight(500)
 				})
 				if btn.Clicked() {
 					a.connDlg = a.seedConnDialog(store.Connection{Kind: string(kind)}, "", "")

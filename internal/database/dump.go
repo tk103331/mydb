@@ -47,15 +47,14 @@ type DumpStats struct {
 
 // DumpSQL writes a SQL script for one namespace: CREATE statements for its
 // tables and views and, when requested, INSERT statements for every table's
-// rows. It streams rows and works on SQLite, MySQL, MariaDB, PostgreSQL and
-// ClickHouse.
+// rows. It streams rows across the supported SQL engines.
 func (s *Session) DumpSQL(ctx context.Context, w io.Writer, opts DumpOptions) (DumpStats, error) {
 	var stats DumpStats
 	if !opts.IncludeSchema && !opts.IncludeData {
 		return stats, errors.New("nothing to dump: enable schema, data or both")
 	}
 	switch s.kind {
-	case SQLite, MySQL, MariaDB, TiDB, Postgres, CockroachDB, SQLServer, Oracle, ClickHouse:
+	case SQLite, LibSQL, MySQL, MariaDB, TiDB, OceanBase, SingleStore, StarRocks, Doris, Postgres, CockroachDB, Redshift, YugabyteDB, TimescaleDB, Greenplum, CrateDB, Materialize, RisingWave, Snowflake, Firebird, Trino, Presto, Vertica, HANA, Databricks, Exasol, MonetDB, Athena, SQLServer, Oracle, ClickHouse:
 	default:
 		return stats, fmt.Errorf("%s does not support SQL dumps", s.kind.Label())
 	}
@@ -88,9 +87,9 @@ func (s *Session) DumpSQL(ctx context.Context, w io.Writer, opts DumpOptions) (D
 	fmt.Fprintf(&b, "-- MyDB SQL dump\n-- Engine: %s\n-- Namespace: %s\n\n", s.kind.Label(), ns.Name)
 	if opts.IncludeData {
 		switch s.kind {
-		case MySQL, MariaDB, TiDB:
+		case MySQL, MariaDB, TiDB, OceanBase, SingleStore:
 			b.WriteString("SET FOREIGN_KEY_CHECKS=0;\n\n")
-		case SQLite:
+		case SQLite, LibSQL:
 			b.WriteString("PRAGMA foreign_keys=OFF;\n\n")
 		}
 	}
@@ -170,11 +169,11 @@ func (s *Session) DumpSQL(ctx context.Context, w io.Writer, opts DumpOptions) (D
 	}
 	if opts.IncludeData {
 		switch s.kind {
-		case MySQL, MariaDB, TiDB:
+		case MySQL, MariaDB, TiDB, OceanBase, SingleStore:
 			if _, err := io.WriteString(w, "SET FOREIGN_KEY_CHECKS=1;\n"); err != nil {
 				return stats, err
 			}
-		case SQLite:
+		case SQLite, LibSQL:
 			if _, err := io.WriteString(w, "PRAGMA foreign_keys=ON;\n"); err != nil {
 				return stats, err
 			}
@@ -206,7 +205,7 @@ func (s *Session) dumpExtras(ctx context.Context, w io.Writer, ns string, tables
 				stats.Indexes++
 			}
 		}
-	case SQLite:
+	case SQLite, LibSQL:
 		for _, item := range []struct {
 			typ, label string
 			count      *int
@@ -244,7 +243,7 @@ func (s *Session) dumpExtras(ctx context.Context, w io.Writer, ns string, tables
 				*item.count++
 			}
 		}
-	case Postgres:
+	case Postgres, YugabyteDB, TimescaleDB:
 		if err := s.dumpPostgresSequences(ctx, w, ns, stats); err != nil {
 			return err
 		}
@@ -345,7 +344,7 @@ func (s *Session) dumpExtras(ctx context.Context, w io.Writer, ns string, tables
 			}
 			stats.Triggers++
 		}
-	case MySQL, MariaDB, TiDB:
+	case MySQL, MariaDB, TiDB, OceanBase, SingleStore:
 		// Table indexes are already part of SHOW CREATE TABLE. Dump triggers
 		// from information_schema, wrapped in DELIMITER directives for the
 		// mysql command-line client when their bodies contain semicolons.
@@ -596,7 +595,7 @@ func (s *Session) dumpLiteral(raw any) string {
 	case float32:
 		return s.dumpLiteral(float64(x))
 	case bool:
-		if s.kind == Postgres || s.kind == CockroachDB {
+		if s.kind == Postgres || s.kind == CockroachDB || s.kind == Redshift || s.kind == YugabyteDB || s.kind == TimescaleDB || s.kind == Greenplum || s.kind == CrateDB || s.kind == Materialize || s.kind == RisingWave || s.kind == Snowflake || s.kind == Firebird || s.kind == Trino || s.kind == Presto || s.kind == Vertica || s.kind == HANA || s.kind == Databricks || s.kind == Exasol || s.kind == MonetDB || s.kind == Athena {
 			if x {
 				return "TRUE"
 			}
@@ -608,9 +607,11 @@ func (s *Session) dumpLiteral(raw any) string {
 		return "0"
 	case time.Time:
 		switch s.kind {
-		case MySQL, MariaDB, TiDB:
+		case MySQL, MariaDB, TiDB, OceanBase, SingleStore, StarRocks, Doris, Snowflake, Firebird, Vertica, HANA, Databricks, Exasol, MonetDB:
 			return s.quoteString(x.Format("2006-01-02 15:04:05.999999"))
-		case Postgres, CockroachDB:
+		case Trino, Presto, Athena:
+			return "TIMESTAMP " + s.quoteString(x.Format("2006-01-02 15:04:05.999999"))
+		case Postgres, CockroachDB, Redshift, YugabyteDB, TimescaleDB, Greenplum, CrateDB, Materialize, RisingWave:
 			return s.quoteString(x.Format(time.RFC3339Nano))
 		case ClickHouse:
 			return s.quoteString(x.Format("2006-01-02 15:04:05"))
@@ -628,7 +629,7 @@ func (s *Session) dumpLiteral(raw any) string {
 		}
 		hexStr := hex.EncodeToString(x)
 		switch s.kind {
-		case Postgres, CockroachDB:
+		case Postgres, CockroachDB, Redshift, YugabyteDB, TimescaleDB, Greenplum, CrateDB, Materialize, RisingWave:
 			return `'\x` + hexStr + `'`
 		case ClickHouse:
 			return "unhex('" + hexStr + "')"
@@ -652,7 +653,7 @@ func (s *Session) dumpLiteral(raw any) string {
 // control characters.
 func (s *Session) quoteString(text string) string {
 	switch s.kind {
-	case MySQL, MariaDB, TiDB, ClickHouse:
+	case MySQL, MariaDB, TiDB, OceanBase, SingleStore, StarRocks, Doris, Databricks, ClickHouse:
 		var b strings.Builder
 		b.Grow(len(text) + 2)
 		b.WriteByte('\'')

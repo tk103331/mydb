@@ -24,6 +24,7 @@ const (
 	tabRedisKey
 	tabRedisConsole
 	tabMongo
+	tabES
 )
 
 // Tab is one open tab. Exactly one of Query and Table is set, by Kind.
@@ -37,6 +38,7 @@ type Tab struct {
 	Redis         *RedisKeyTab
 	RedisCmd      *RedisConsoleTab
 	Mongo         *MongoTab
+	ES            *ESTab
 }
 
 func (t *Tab) connID() string {
@@ -51,6 +53,8 @@ func (t *Tab) connID() string {
 		return t.RedisCmd.connID
 	case t.Mongo != nil:
 		return t.Mongo.connID
+	case t.ES != nil:
+		return t.ES.connID
 	}
 	return ""
 }
@@ -255,7 +259,7 @@ func (a *App) duplicateQuery(tab *Tab) {
 
 func (a *App) sqlConnection(id string) bool {
 	c := a.conns[id]
-	return c != nil && !c.isMongo() && !c.isRedis()
+	return c != nil && !c.isMongo() && !c.isRedis() && !c.isES()
 }
 
 func (a *App) switchQueryConnection(q *QueryTab, id string) {
@@ -316,6 +320,17 @@ func (a *App) newQueryTabForSelected() {
 		a.notify(a.T("mongo_no_query_tab"))
 		return
 	}
+	if conn.isES() {
+		if a.sidebarHidden {
+			a.toggleSidebar()
+		}
+		a.setSelected(conn.cfg.ID)
+		if conn.status == ConnIdle {
+			a.connect(conn)
+		}
+		a.notify(a.T("es_no_query_tab"))
+		return
+	}
 	a.newQueryTab(conn.cfg.ID)
 }
 
@@ -367,6 +382,9 @@ func (a *App) removeTab(id string) {
 	}
 	if a.mongoIndex != nil && a.mongoIndex.tabID == id {
 		a.mongoIndex = nil
+	}
+	if a.esDoc != nil && a.esDoc.tabID == id {
+		a.esDoc = nil
 	}
 	if a.tableOp != nil && a.tableOp.tabID == id {
 		a.tableOp = nil

@@ -165,6 +165,10 @@ func (a *App) mongoPane(c *ui.Context, conn *Conn) {
 			ui.Spinner(c).Size(12, 12)
 		}
 		ui.Text(c, a.Tf("mongo_collections_count", len(visible))).FontSize(11.5).TextColor(t.TextMuted).SingleLine()
+		ui.Spacer(c)
+		if quietButton(c, icPlus, a.T("mongo_new_collection"), 22, 13).Clicked() {
+			a.openMongoCollectionDialog(conn, "create", "")
+		}
 	})
 
 	if len(visible) == 0 {
@@ -203,6 +207,15 @@ func (a *App) mongoCollectionRow(c *ui.Context, conn *Conn, coll database.MongoC
 		}
 		if m.Item(a.T("copy_name")).Chosen() {
 			c.WriteClipboard(coll.Name)
+		}
+		if m.Item(a.T("mongo_collection_stats") + "…").Disabled(conn.mongo == nil).Chosen() {
+			a.openMongoCollectionDialog(conn, "stats", coll.Name)
+		}
+		if m.Item(a.T("mongo_rename_collection") + "…").Disabled(conn.mongo == nil || conn.cfg.ReadOnly).Chosen() {
+			a.openMongoCollectionDialog(conn, "rename", coll.Name)
+		}
+		if m.Item(a.T("mongo_drop_collection") + "…").Disabled(conn.mongo == nil || conn.cfg.ReadOnly).Chosen() {
+			a.askDropMongoCollection(conn, coll.Name)
 		}
 		if m.Item(a.T("refresh")).Chosen() {
 			a.loadMongoDatabases(conn)

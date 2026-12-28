@@ -297,3 +297,14 @@ func TestLiveMongoAggregateAndIndexes(t *testing.T) {
 		}
 	}
 }
+
+func TestMongoCollectionNameValidation(t *testing.T) {
+	if err := validateMongoCollection("valid_name"); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"", "  ", "a$b", "a\x00b"} {
+		if err := validateMongoCollection(bad); err == nil {
+			t.Errorf("accepted invalid collection name %q", bad)
+		}
+	}
+}

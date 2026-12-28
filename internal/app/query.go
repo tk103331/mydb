@@ -299,6 +299,9 @@ func (a *App) queryResults(c *ui.Context, tab *Tab) {
 				if m.Item(a.T("export_json")).Chosen() {
 					a.exportResultAsync(tab.ID, q.resultIdx, "json")
 				}
+				if m.Item(a.T("export_xlsx")).Chosen() {
+					a.exportResultAsync(tab.ID, q.resultIdx, "xlsx")
+				}
 			}).FontSize(12).Height(26).Padding(3, 9)
 		})
 		if q.resultIdx == -2 {
@@ -427,7 +430,7 @@ func (a *App) runQuery(tab *Tab) {
 		a.notify(a.T("nothing_to_run"))
 		return
 	}
-	a.runScript(tab, script)
+	a.prepareVariables(tab, "run", script)
 }
 
 // runCurrentQuery runs the statement under the caret (or the selection when
@@ -441,7 +444,7 @@ func (a *App) runCurrentQuery(tab *Tab) {
 		return
 	}
 	if sel := strings.TrimSpace(q.ed.SelectedText()); sel != "" {
-		a.runScript(tab, sel)
+		a.prepareVariables(tab, "run", sel)
 		return
 	}
 	conn := a.conns[q.connID]
@@ -455,7 +458,7 @@ func (a *App) runCurrentQuery(tab *Tab) {
 		a.notify(a.T("no_statement_at_cursor"))
 		return
 	}
-	a.runScript(tab, span.Text)
+	a.prepareVariables(tab, "run", span.Text)
 }
 
 // formatSQL pretty-prints the selected SQL, or the whole editor when there
@@ -580,6 +583,19 @@ func (a *App) explainQuery(tab *Tab) {
 	}
 	if script == "" {
 		a.notify(a.T("nothing_to_run"))
+		return
+	}
+	a.prepareVariables(tab, "explain", script)
+}
+
+func (a *App) explainScript(tab *Tab, script string) {
+	q := tab.Query
+	conn := a.conns[q.connID]
+	if conn == nil || conn.status != ConnReady || conn.sess == nil {
+		if conn != nil && (conn.status == ConnIdle || conn.status == ConnError) {
+			a.connect(conn)
+		}
+		a.notify(a.T("connection_not_ready"))
 		return
 	}
 	stmts := sqlutil.Split(script, dialectOf(conn.cfg))

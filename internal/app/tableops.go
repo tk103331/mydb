@@ -38,7 +38,7 @@ func supportsTableOps(conn *Conn) bool {
 	}
 	switch databaseKindOf(conn.cfg) {
 	case database.SQLite, database.MySQL, database.MariaDB, database.TiDB, database.Postgres,
-		database.CockroachDB, database.SQLServer, database.Oracle, database.ClickHouse:
+		database.CockroachDB, database.Redshift, database.YugabyteDB, database.TimescaleDB, database.Greenplum, database.OceanBase, database.SingleStore, database.SQLServer, database.Oracle, database.ClickHouse:
 		return true
 	}
 	return false
@@ -90,7 +90,7 @@ func (a *App) openNewIndex(tab *Tab) {
 		return
 	}
 	conn, _ := a.connectionForTable(tab.Table)
-	if !supportsTableOps(conn) || databaseKindOf(conn.cfg) == database.ClickHouse {
+	if !supportsTableOps(conn) || databaseKindOf(conn.cfg) == database.ClickHouse || databaseKindOf(conn.cfg) == database.Redshift {
 		return
 	}
 	a.tableOp = &TableOp{

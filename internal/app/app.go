@@ -46,6 +46,7 @@ type Conn struct {
 	sess     *database.Session
 	redis    *database.RedisSession
 	mongo    *database.MongoSession
+	es       *database.ESSession
 	tunnel   *tunnel.Tunnel
 	status   ConnStatus
 	errMsg   string
@@ -84,20 +85,34 @@ type Conn struct {
 	mongoSeq     int
 	mongoSel     int
 	mongoList    ui.ListState
+
+	// Elasticsearch index browser state.
+	esIndices []database.ESIndex
+	esLoading bool
+	esLoaded  bool
+	esErr     string
+	esSeq     int
+	esSel     int
+	esList    ui.ListState
 }
 
 func newConn(cfg store.Connection) *Conn {
-	return &Conn{cfg: cfg, status: ConnIdle, treeRow: -1, redisSel: -1, mongoSel: -1}
+	return &Conn{cfg: cfg, status: ConnIdle, treeRow: -1, redisSel: -1, mongoSel: -1, esSel: -1}
 }
 
-// isRedis reports whether the connection uses the Redis engine.
+// isRedis reports whether the connection uses the Redis protocol.
 func (c *Conn) isRedis() bool {
-	return c != nil && databaseKindOf(c.cfg) == database.Redis
+	return c != nil && database.IsRedisKind(databaseKindOf(c.cfg))
 }
 
-// isMongo reports whether the connection uses the MongoDB engine.
+// isMongo reports whether the connection uses the MongoDB protocol.
 func (c *Conn) isMongo() bool {
-	return c != nil && databaseKindOf(c.cfg) == database.MongoDB
+	return c != nil && database.IsMongoKind(databaseKindOf(c.cfg))
+}
+
+// isES reports whether the connection uses the Elasticsearch HTTP API.
+func (c *Conn) isES() bool {
+	return c != nil && databaseKindOf(c.cfg) == database.Elasticsearch
 }
 
 // App is the window's state and view.
@@ -126,6 +141,7 @@ type App struct {
 	sidebarHidden   bool
 	resultPct       float32
 	localePref      string
+	menuLang        string
 	themePref       string // "", light or dark
 	defaultPageSize int
 	skipDestructive bool
@@ -154,11 +170,23 @@ type App struct {
 	constraintDlg  *constraintDialog
 	copyDlg        *tableCopyDialog
 	erd            *erDialog
+	activity       *activityDialog
+	restoreDlg     *RestoreDialog
+	usersDlg       *UsersDialog
+	transferDlg    *TransferDialog
+	diffDlg        *schemaDiffDialog
+	varsDlg        *variablesDialog
+	dataDiffDlg    *dataDiffDialog
+	infoDlg        *serverInfoDialog
+	mongoCollDlg   *MongoCollectionDialog
+	redisAdminDlg  *RedisAdminDialog
 	rowAdd         *RowAdd
 	importDlg      *ImportDialog
 	redisOp        *RedisOp
 	mongoDoc       *MongoDocDialog
 	mongoIndex     *MongoIndexDialog
+	esDoc          *ESDocDialog
+	esIndexDlg     *ESIndexDialog
 	dumpDlg        *DumpDialog
 	designer       *TableDesigner
 	tableOp        *TableOp
@@ -419,6 +447,15 @@ func (a *App) persistSettings() {
 	a.persistSession()
 }
 
+func (a *App) connectionForActive() *Conn {
+	if tab := a.activeTabRef(); tab != nil {
+		if c := a.conns[tab.connID()]; c != nil {
+			return c
+		}
+	}
+	return a.selected()
+}
+
 // selected returns the selected connection's runtime state, if any.
 func (a *App) selected() *Conn {
 	if a.selectedConn == "" {
@@ -467,7 +504,64 @@ func (a *App) connect(conn *Conn) {
 		if err != nil {
 			errMsg = err.Error()
 		}
-		if kind == database.MongoDB {
+		if kind == database.Elasticsearch {
+			if err == nil {
+				opened, oerr := database.OpenES(ctx, dbCfg)
+				if oerr != nil {
+					err = oerr
+					errMsg = formatConnectError(oerr, cfg, tun != nil)
+					if tun != nil {
+						_ = tun.Close()
+						tun = nil
+					}
+				} else {
+					version := opened.Version(ctx)
+					a.post(func() {
+						c := a.conns[id]
+						if c == nil || c.cfg.ID != id || c.connectSeq != seq {
+							_ = opened.Close()
+							if tun != nil {
+								_ = tun.Close()
+							}
+							return
+						}
+						if c.es != nil {
+							_ = c.es.Close()
+						}
+						if c.tunnel != nil {
+							_ = c.tunnel.Close()
+						}
+						c.es = opened
+						c.tunnel = tun
+						c.password = pw
+						c.version = version
+						c.status = ConnReady
+						c.errMsg = ""
+						c.esIndices = nil
+						c.esLoading = false
+						c.esLoaded = false
+						c.esErr = ""
+						c.esSel = -1
+						c.esList = ui.ListState{}
+						a.loadESIndices(c)
+						a.reloadESTabsFor(id)
+					})
+					return
+				}
+			}
+			if tun != nil {
+				_ = tun.Close()
+			}
+			a.post(func() {
+				c := a.conns[id]
+				if c == nil || c.cfg.ID != id || c.connectSeq != seq {
+					return
+				}
+				a.connectionFailed(c, errMsg)
+			})
+			return
+		}
+		if database.IsMongoKind(kind) {
 			var msess *database.MongoSession
 			version := ""
 			if err == nil {
@@ -531,7 +625,7 @@ func (a *App) connect(conn *Conn) {
 			})
 			return
 		}
-		if kind == database.Redis {
+		if database.IsRedisKind(kind) {
 			var rsess *database.RedisSession
 			version := ""
 			if err == nil {
@@ -853,6 +947,17 @@ func (a *App) disconnect(conn *Conn) {
 		_ = conn.mongo.Close()
 		conn.mongo = nil
 	}
+	if conn.es != nil {
+		_ = conn.es.Close()
+		conn.es = nil
+	}
+	conn.esSeq++
+	conn.esIndices = nil
+	conn.esLoading = false
+	conn.esLoaded = false
+	conn.esErr = ""
+	conn.esSel = -1
+	conn.esList = ui.ListState{}
 	conn.mongoSeq++
 	conn.mongoDBs = nil
 	conn.mongoDB = ""
@@ -916,7 +1021,17 @@ func databaseKindOf(cfg store.Connection) database.Kind {
 // Root view
 
 func (a *App) view(c *ui.Context) {
-	a.lang = langOf(c.Locale())
+	if a.localePref != "" {
+		a.lang = langOf(a.localePref)
+	} else {
+		a.lang = langOf(c.Locale())
+	}
+	if a.menuLang != a.lang {
+		a.menuLang = a.lang
+		if a.win != nil {
+			mygo.App.SetMenu(a.BuildMenu(a.lang))
+		}
+	}
 	base := c.Theme()
 	switch a.themePref {
 	case "dark":
@@ -1001,7 +1116,7 @@ func (a *App) overlayClosed() bool {
 	if a.library != nil || a.filterDialog != nil || a.comparison != nil || a.inspector != nil {
 		return false
 	}
-	return a.connDlg == nil && a.cellEdit == nil && a.rowAdd == nil && a.changePreview == nil && a.objectBrowser == nil && a.namespaceDlg == nil && a.alterColumnDlg == nil && a.constraintDlg == nil && a.copyDlg == nil && a.erd == nil && a.importDlg == nil && a.redisOp == nil && a.mongoDoc == nil && a.mongoIndex == nil && a.dumpDlg == nil && a.designer == nil && a.tableOp == nil && !a.updateOpen && a.confirm == nil && !a.historyOpen && !a.settingsOpen && !a.palette.Open
+	return a.connDlg == nil && a.cellEdit == nil && a.rowAdd == nil && a.changePreview == nil && a.objectBrowser == nil && a.namespaceDlg == nil && a.alterColumnDlg == nil && a.constraintDlg == nil && a.copyDlg == nil && a.erd == nil && a.activity == nil && a.restoreDlg == nil && a.usersDlg == nil && a.transferDlg == nil && a.diffDlg == nil && a.varsDlg == nil && a.dataDiffDlg == nil && a.infoDlg == nil && a.mongoCollDlg == nil && a.redisAdminDlg == nil && a.importDlg == nil && a.redisOp == nil && a.mongoDoc == nil && a.mongoIndex == nil && a.esDoc == nil && a.esIndexDlg == nil && a.dumpDlg == nil && a.designer == nil && a.tableOp == nil && !a.updateOpen && a.confirm == nil && !a.historyOpen && !a.settingsOpen && !a.palette.Open
 }
 
 func (a *App) statusBar(c *ui.Context) {
@@ -1044,8 +1159,29 @@ func (a *App) statusBar(c *ui.Context) {
 				a.updateOpen = true
 			}
 		}
+		a.languageSwitchButton(c)
 		ui.Text(c, "MyDB "+a.version).FontSize(11.5).TextColor(t.TextMuted)
 	})
+}
+
+// languageSwitchButton toggles between English and Simplified Chinese from
+// the status bar; Settings and the application menu still offer Follow System.
+func (a *App) languageSwitchButton(c *ui.Context) {
+	t := c.Theme()
+	target, label := "zh-Hans", "简体中文"
+	if a.lang == "zh" {
+		target, label = "en", "English"
+	}
+	btn := ui.Button(c, "").Height(20).Padding(1, 7).Radius(4).Label(a.T("language_switch")).Tooltip(a.T("language_switch_tooltip"))
+	if btn.Hovered() {
+		btn.Background(t.SurfaceHover)
+	}
+	btn.Children(func() {
+		ui.Text(c, label).FontSize(11).TextColor(t.TextMuted).SingleLine()
+	})
+	if btn.Clicked() {
+		a.changeLanguage(target)
+	}
 }
 
 func (a *App) statusDot(c *ui.Context, conn *Conn, size float32) ui.Element {
@@ -1088,6 +1224,8 @@ func (a *App) mainPane(c *ui.Context) {
 			a.redisConsoleView(c, tab)
 		case tabMongo:
 			a.mongoView(c, tab)
+		case tabES:
+			a.esView(c, tab)
 		}
 	})
 }
@@ -1160,6 +1298,15 @@ func (a *App) tabButton(c *ui.Context, tab *Tab, multiple, reveal bool) {
 			}
 			m.Separator()
 		}
+		if tab.ES != nil {
+			if m.Item(a.T("copy_name")).Chosen() {
+				c.WriteClipboard(tab.ES.index)
+			}
+			if m.Item(a.T("refresh")).Chosen() {
+				a.refreshESTab(tab)
+			}
+			m.Separator()
+		}
 		if m.Item(a.T("tab_menu_close")).Chosen() {
 			a.requestCloseTab(tab.ID)
 		}
@@ -1177,7 +1324,7 @@ func (a *App) tabButton(c *ui.Context, tab *Tab, multiple, reveal bool) {
 		} else {
 			ic := icTerminal
 			switch tab.Kind {
-			case tabTable, tabMongo:
+			case tabTable, tabMongo, tabES:
 				ic = icTable
 			case tabRedisKey:
 				ic = icKey
@@ -1325,6 +1472,8 @@ func (a *App) commandPalette(c *ui.Context) {
 		newTab.Keywords = "redis cli command console tab"
 	case conn.isMongo():
 		newTab.Keywords = "mongodb collections documents"
+	case conn.isES():
+		newTab.Keywords = "elasticsearch indices documents"
 	}
 	items := []command.Item{
 		newTab,
@@ -1350,8 +1499,17 @@ func (a *App) commandPalette(c *ui.Context) {
 		{ID: "close-tab", Title: a.T("cmd_close_tab"), Keywords: "close", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyW}, Disabled: a.activeTab == ""},
 		{ID: "reconnect", Title: a.T("cmd_connect"), Keywords: "connect database", Disabled: a.selected() == nil},
 		{ID: "settings", Title: a.T("cmd_settings"), Keywords: "preferences options appearance theme theme language page size", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyComma}},
+		{ID: "import-config", Title: a.T("cmd_import_config"), Keywords: "configuration connections preferences import backup json"},
+		{ID: "export-config", Title: a.T("cmd_export_config"), Keywords: "configuration connections preferences export backup json"},
 		{ID: "check-updates", Title: a.T("cmd_check_updates"), Keywords: "update upgrade version release about"},
 		{ID: "dump-db", Title: a.T("cmd_dump_db"), Keywords: "export dump sql backup schema data", Disabled: !a.canDump(a.selected())},
+		{ID: "restore-db", Title: a.T("cmd_restore_db"), Keywords: "restore import backup sql schema data", Disabled: a.activeTabRef() == nil},
+		{ID: "activity", Title: a.T("activity_title"), Keywords: "server sessions processes locks monitor", Disabled: a.activeTabRef() == nil},
+		{ID: "users", Title: a.T("users_title"), Keywords: "user role permission grant privileges account", Disabled: a.activeTabRef() == nil},
+		{ID: "transfer", Title: a.T("transfer_title"), Keywords: "copy migrate transfer rows tables cross database", Disabled: a.activeTabRef() == nil},
+		{ID: "diff", Title: a.T("diff_title"), Keywords: "schema compare migration structure alter columns constraints", Disabled: a.activeTabRef() == nil},
+		{ID: "data-diff", Title: a.T("datadiff_title"), Keywords: "compare data rows values table diff", Disabled: a.activeTabRef() == nil},
+		{ID: "server-info", Title: a.T("serverinfo_title"), Keywords: "server database size version uptime connections dashboard status metrics", Disabled: a.activeTabRef() == nil},
 		{ID: "new-table", Title: a.T("cmd_new_table"), Keywords: "create table designer schema ddl", Disabled: !a.canCreateTable(a.selected())},
 		{ID: "export-table-csv", Title: a.T("cmd_export_table_csv"), Keywords: "download save csv table", Disabled: tt == nil},
 		{ID: "export-table-json", Title: a.T("cmd_export_table_json"), Keywords: "download save json table", Disabled: tt == nil},
@@ -1427,11 +1585,23 @@ func (a *App) commandPalette(c *ui.Context) {
 			}
 		case "settings":
 			a.settingsOpen = true
+		case "import-config":
+			a.promptImportConfig()
+		case "export-config":
+			a.promptExportConfig()
 		case "check-updates":
 			a.checkForUpdates(true)
 		case "dump-db":
 			if conn := a.selected(); a.canDump(conn) {
 				a.openDumpDialog(conn)
+			}
+		case "restore-db":
+			if conn := a.connectionForActive(); conn != nil {
+				a.openRestoreDialog(conn)
+			}
+		case "activity":
+			if conn := a.connectionForActive(); conn != nil {
+				a.openActivityDialog(conn)
 			}
 		case "new-table":
 			if conn := a.selected(); a.canCreateTable(conn) {
@@ -1472,6 +1642,9 @@ func (a *App) refreshActive() {
 		case tabMongo:
 			a.refreshMongoTab(tab)
 			return
+		case tabES:
+			a.refreshESTab(tab)
+			return
 		}
 	}
 	if conn := a.selected(); conn != nil {
@@ -1482,6 +1655,8 @@ func (a *App) refreshActive() {
 				a.loadRedisKeys(conn, false)
 			case conn.isMongo():
 				a.loadMongoDatabases(conn)
+			case conn.isES():
+				a.loadESIndices(conn)
 			default:
 				a.loadSchema(conn)
 			}

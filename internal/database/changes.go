@@ -68,7 +68,7 @@ func (s *Session) insertSQL(qualified string, c TableChange) (string, []any, err
 		return "", nil, errors.New("insert columns and values must match")
 	}
 	if len(c.InsertCols) == 0 {
-		if s.kind == MySQL || s.kind == MariaDB || s.kind == TiDB {
+		if s.kind == MySQL || s.kind == MariaDB || s.kind == TiDB || s.kind == OceanBase || s.kind == SingleStore || s.kind == StarRocks || s.kind == Doris {
 			return "INSERT INTO " + qualified + " () VALUES ()", nil, nil
 		}
 		return "INSERT INTO " + qualified + " DEFAULT VALUES", nil, nil

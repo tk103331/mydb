@@ -33,6 +33,8 @@ func (a *App) showQuickOpen() {
 			opened[objectID{tab.connID(), tab.Table.ns, tab.Table.tableName}] = len(q.items)
 		case tab.Mongo != nil:
 			opened[objectID{tab.connID(), tab.Mongo.db, tab.Mongo.collection}] = len(q.items)
+		case tab.ES != nil:
+			opened[objectID{tab.connID(), tab.ES.index, ""}] = len(q.items)
 		case tab.Redis != nil:
 			opened[objectID{tab.connID(), "", tab.Redis.key}] = len(q.items)
 		}
@@ -102,6 +104,14 @@ func (a *App) showQuickOpen() {
 			addObject(objectID{id, "", key.Key}, "Redis · "+name+" · "+key.Type, "key", func() {
 				if a.conns[id] == conn {
 					a.openRedisKeyTab(id, key.Key)
+				}
+			})
+		}
+		for _, idx := range conn.esIndices {
+			index := idx.Name
+			addObject(objectID{id, index, ""}, "Elasticsearch · "+name, "index "+index, func() {
+				if a.conns[id] == conn {
+					a.openESTab(id, index)
 				}
 			})
 		}

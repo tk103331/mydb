@@ -7,19 +7,19 @@ import (
 
 // ForeignKey describes one foreign-key constraint.
 type ForeignKey struct {
-	Name       string
-	Columns    []string
-	RefSchema  string
-	RefTable   string
-	RefColumns []string
-	OnUpdate   string
-	OnDelete   string
+	Name       string   `json:"name,omitempty"`
+	Columns    []string `json:"columns"`
+	RefSchema  string   `json:"refSchema,omitempty"`
+	RefTable   string   `json:"refTable"`
+	RefColumns []string `json:"refColumns"`
+	OnUpdate   string   `json:"onUpdate,omitempty"`
+	OnDelete   string   `json:"onDelete,omitempty"`
 }
 
 // CheckConstraint describes a CHECK constraint.
 type CheckConstraint struct {
-	Name       string
-	Expression string
+	Name       string `json:"name"`
+	Expression string `json:"expression"`
 }
 
 func (s *Session) attachConstraints(ctx context.Context, nss []Namespace) {
@@ -27,14 +27,14 @@ func (s *Session) attachConstraints(ctx context.Context, nss []Namespace) {
 		ns := &nss[ni]
 		s.attachPrimaryKeyName(ctx, ns)
 		switch s.kind {
-		case SQLite:
+		case SQLite, LibSQL:
 			for _, t := range ns.Tables {
 				t.ForeignKeys = s.sqliteForeignKeys(ctx, t.Name)
 				t.Checks = extractSQLiteChecks(t.DDL)
 			}
-		case MySQL, MariaDB, TiDB:
+		case MySQL, MariaDB, TiDB, OceanBase, SingleStore, StarRocks, Doris:
 			s.mysqlConstraints(ctx, ns)
-		case Postgres, CockroachDB:
+		case Postgres, CockroachDB, Redshift, YugabyteDB, TimescaleDB, Greenplum:
 			s.postgresConstraints(ctx, ns)
 		case SQLServer:
 			s.sqlServerConstraints(ctx, ns)
@@ -389,7 +389,7 @@ func (s *Session) attachPrimaryKeyName(ctx context.Context, ns *Namespace) {
 	var q string
 	var args []any
 	switch s.kind {
-	case Postgres, CockroachDB:
+	case Postgres, CockroachDB, Redshift, YugabyteDB, TimescaleDB, Greenplum:
 		q = `SELECT c.relname, con.conname FROM pg_constraint con JOIN pg_class c ON c.oid=con.conrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND con.contype='p'`
 		args = []any{ns.Name}
 	case SQLServer:

@@ -65,6 +65,18 @@ func (a *App) writeWarning(conn *Conn, script string) string {
 }
 
 func (a *App) protectedWork(id string) bool {
+	if a.restoreDlg != nil && a.restoreDlg.busy && (id == "" || a.restoreDlg.connID == id) {
+		a.notify(a.T("restore_running_block"))
+		return true
+	}
+	if a.transferDlg != nil && a.transferDlg.busy && (id == "" || a.transferDlg.sourceConnID == id || a.transferDlg.targetConnID == id) {
+		a.notify(a.T("transfer_running_block"))
+		return true
+	}
+	if a.diffDlg != nil && a.diffDlg.busy && (id == "" || a.diffDlg.targetConnID == id) {
+		a.notify(a.T("diff_running_block"))
+		return true
+	}
 	for _, tab := range a.tabs {
 		if id != "" && tab.connID() != id {
 			continue

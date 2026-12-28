@@ -203,9 +203,8 @@ func TestWorkspaceHistory(t *testing.T) {
 	if !found {
 		t.Fatal("missing recent queries setting")
 	}
-	// The switch is aligned to the right of the setting's label.
-	done, _ := tt.Find("Done")
-	tt.ClickAt(done.X+done.W-18, r.Y+r.H/2)
+	// The switch sits at the right edge of the card's label column.
+	tt.ClickAt(r.X+r.W+30, r.Y+r.H/2)
 	clickControl(t, tt, "Done")
 	if !a.store.Settings().ShowRecent || !tt.HasText("Recent queries") {
 		t.Fatal("opt-in preference not applied")

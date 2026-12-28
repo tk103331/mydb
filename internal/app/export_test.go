@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"mydb/internal/database"
+	"mydb/internal/xlsx"
 )
 
 func sampleResult() database.StatementResult {
@@ -160,5 +161,81 @@ func TestExportTableData(t *testing.T) {
 	// Bad filter surfaces the database error.
 	if _, _, err := exportTableData(context.Background(), sess, qualified, "not valid sql", orderBy, 10); err == nil {
 		t.Fatal("expected error for bad filter")
+	}
+}
+
+func TestExportTableStream(t *testing.T) {
+	a, _ := newTestApp(t, true)
+	a.connect(a.selected())
+	tab := a.openTableTab(a.selectedConn, "main", "orders")
+	conn, meta := a.connectionForTable(tab.Table)
+	if conn == nil || meta == nil {
+		t.Fatal("table missing")
+	}
+	sess := conn.sess
+	qualified := meta.Qualified(databaseKindOf(conn.cfg))
+	orderBy := sess.OrderByPrimaryKey(meta.PrimaryKey)
+	dir := t.TempDir()
+	jsonPath := filepath.Join(dir, "orders.json")
+	count, err := exportTableStream(context.Background(), sess, jsonPath, "json", qualified, "", orderBy, nil)
+	if err != nil || count != 6 {
+		t.Fatalf("stream json: count=%d err=%v", count, err)
+	}
+	data, err := os.ReadFile(jsonPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal(data, &rows); err != nil || len(rows) != 6 || rows[0]["product"] != "Mechanical Engine Kit" {
+		t.Fatalf("json stream content: %v rows=%d", err, len(rows))
+	}
+	csvPath := filepath.Join(dir, "orders.csv")
+	count, err = exportTableStream(context.Background(), sess, csvPath, "csv", qualified, "status = 'paid'", orderBy, nil)
+	if err != nil || count != 2 {
+		t.Fatalf("stream csv: count=%d err=%v", count, err)
+	}
+	f, _ := os.Open(csvPath)
+	defer f.Close()
+	recs, err := csv.NewReader(f).ReadAll()
+	if err != nil || len(recs) != 3 || recs[0][0] != "id" {
+		t.Fatalf("csv stream content: %v recs=%d", err, len(recs))
+	}
+}
+
+func TestExportXLSX(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "out.xlsx")
+	if err := exportResult(path, "xlsx", sampleResult()); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sheet, rows, err := xlsx.Parse(data)
+	if err != nil || sheet != "Sheet1" || len(rows) != 3 {
+		t.Fatalf("xlsx parse: sheet=%q rows=%v err=%v", sheet, rows, err)
+	}
+	if strings.Join(rows[0], ",") != "id,name,note,price,ok,raw,when" {
+		t.Fatalf("header = %q", rows[0])
+	}
+	if rows[1][0] != "1" || rows[1][1] != "Ada" || rows[1][2] != "" || rows[1][4] != "true" {
+		t.Fatalf("row1 = %q", rows[1])
+	}
+	if rows[2][1] != "Line\nbreak, \"quoted\"" {
+		t.Fatalf("row2 = %q", rows[2])
+	}
+	a, _ := newTestApp(t, true)
+	a.connect(a.selected())
+	tab := a.openTableTab(a.selectedConn, "main", "orders")
+	conn, meta := a.connectionForTable(tab.Table)
+	path2 := filepath.Join(t.TempDir(), "orders.xlsx")
+	count, err := exportTableStream(context.Background(), conn.sess, path2, "xlsx", meta.Qualified(databaseKindOf(conn.cfg)), "", conn.sess.OrderByPrimaryKey(meta.PrimaryKey), nil)
+	if err != nil || count != 6 {
+		t.Fatalf("stream xlsx count=%d err=%v", count, err)
+	}
+	data, _ = os.ReadFile(path2)
+	_, rows, err = xlsx.Parse(data)
+	if err != nil || len(rows) != 7 || rows[0][0] != "id" {
+		t.Fatalf("stream xlsx rows=%d err=%v", len(rows), err)
 	}
 }

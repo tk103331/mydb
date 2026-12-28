@@ -9,7 +9,7 @@ import (
 // tableDDLKinds are engines whose tables can be managed by the DDL helpers.
 func tableDDLSupported(kind Kind) bool {
 	switch kind {
-	case SQLite, MySQL, MariaDB, TiDB, Postgres, CockroachDB, SQLServer, Oracle, ClickHouse:
+	case SQLite, MySQL, MariaDB, TiDB, OceanBase, SingleStore, Postgres, CockroachDB, Redshift, YugabyteDB, TimescaleDB, Greenplum, SQLServer, Oracle, ClickHouse:
 		return true
 	}
 	return false
@@ -42,9 +42,9 @@ func RenameTableSQL(kind Kind, ns, oldName, newName string) ([]string, error) {
 	from := kind.QuoteQualified(ns, oldName)
 	to := kind.QuoteQualified(ns, newName)
 	switch kind {
-	case SQLite, Postgres, CockroachDB, Oracle, ClickHouse:
+	case SQLite, Postgres, CockroachDB, Redshift, YugabyteDB, TimescaleDB, Greenplum, Oracle, ClickHouse:
 		return []string{"ALTER TABLE " + from + " RENAME TO " + kind.QuoteIdent(newName)}, nil
-	case MySQL, MariaDB, TiDB:
+	case MySQL, MariaDB, TiDB, OceanBase, SingleStore:
 		return []string{"RENAME TABLE " + from + " TO " + to}, nil
 	case SQLServer:
 		obj := oldName
@@ -110,9 +110,9 @@ func AddColumnSQL(kind Kind, ns, table string, col ColumnDef) (string, error) {
 		clauses += " DEFAULT " + col.Default
 	}
 	switch kind {
-	case SQLite, Postgres, CockroachDB:
+	case SQLite, Postgres, CockroachDB, Redshift, YugabyteDB, TimescaleDB, Greenplum:
 		return "ALTER TABLE " + q + " ADD COLUMN " + name + " " + col.Type + clauses, nil
-	case MySQL, MariaDB, TiDB:
+	case MySQL, MariaDB, TiDB, OceanBase, SingleStore:
 		return "ALTER TABLE " + q + " ADD COLUMN " + name + " " + col.Type + clauses, nil
 	case SQLServer:
 		return "ALTER TABLE " + q + " ADD " + name + " " + col.Type + clauses, nil
@@ -178,6 +178,9 @@ func CreateIndexSQL(kind Kind, ns, table, name string, columns []string, unique 
 	}
 	if kind == ClickHouse {
 		return "", errors.New("ClickHouse data-skipping indexes are not managed from this dialog")
+	}
+	if kind == Redshift {
+		return "", errors.New("Amazon Redshift does not use secondary indexes")
 	}
 	var cols []string
 	for _, c := range columns {
@@ -255,7 +258,7 @@ func DropIndexSQL(kind Kind, ns, table, index string) (string, error) {
 		return "", errors.New("ClickHouse data-skipping indexes are not managed from this dialog")
 	}
 	switch kind {
-	case SQLServer, MySQL, MariaDB, TiDB:
+	case SQLServer, MySQL, MariaDB, TiDB, OceanBase, SingleStore:
 		return "DROP INDEX " + kind.QuoteIdent(index) + " ON " + kind.QuoteQualified(ns, table), nil
 	default:
 		return "DROP INDEX " + kind.QuoteQualified(ns, index), nil

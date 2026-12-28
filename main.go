@@ -1,24 +1,27 @@
 // MyDB is a native database client for SQLite, MySQL, MariaDB, PostgreSQL,
-// ClickHouse, MongoDB and Redis, built with MyGo's ui package. It runs as a
-// single Go binary with no cgo.
+// ClickHouse, Redshift, YugabyteDB, OceanBase, SingleStore, MongoDB and Redis,
+// built with MyGo's ui package. It runs as a single Go binary with no cgo.
 package main
 
 import (
 	_ "embed"
 	"encoding/json"
 	"log"
+	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/egoist/mygo"
 
 	"mydb/internal/app"
+	"mydb/internal/cli"
 	"mydb/internal/store"
 )
 
 // version is the app version, matching mygo.json. Release builds may
 // override it with -ldflags "-X main.version=...".
-var version = "0.5.0"
+var version = "0.6.0"
 
 //go:embed mygo.json
 var configJSON []byte
@@ -44,6 +47,9 @@ func main() {
 	dir := store.DefaultDir()
 	secrets := store.KeychainSecrets{
 		Fallback: store.NewFileSecrets(filepath.Join(dir, "secrets.json")),
+	}
+	if len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-psn_") {
+		os.Exit(cli.Run(os.Args[1:], cli.Options{Dir: dir, Secrets: secrets, Version: version}))
 	}
 	a, err := app.New(app.Options{Dir: dir, Secrets: secrets, Version: version, UpdateRepo: updateRepo(), Icon: appIcon, RuntimeOS: runtime.GOOS})
 	if err != nil {

@@ -73,6 +73,8 @@ func (a *App) connectionList(c *ui.Context) {
 					a.loadRedisKeys(conn, false)
 				case conn.isMongo():
 					a.loadMongoDatabases(conn)
+				case conn.isES():
+					a.loadESIndices(conn)
 				default:
 					a.newQueryTab(conn.cfg.ID)
 				}
@@ -119,6 +121,20 @@ func (a *App) connectionRow(c *ui.Context, conn *Conn) {
 			if m.Item(a.T("redis_console_new")).Chosen() {
 				a.newRedisConsoleTab(conn.cfg.ID)
 			}
+			m.Separator()
+			if m.Item(a.T("redis_memory_title") + "…").Disabled(conn.redis == nil).Chosen() {
+				a.openRedisAdmin(conn, "memory")
+			}
+			if m.Item(a.T("redis_slowlog_title") + "…").Disabled(conn.redis == nil).Chosen() {
+				a.openRedisAdmin(conn, "slowlog")
+			}
+			if m.Item(a.T("redis_batch_delete_title") + "…").Disabled(conn.redis == nil || conn.cfg.ReadOnly).Chosen() {
+				a.openRedisAdmin(conn, "delete")
+			}
+		} else if conn.isES() {
+			if m.Item(a.T("es_new_index") + "…").Disabled(conn.es == nil || conn.cfg.ReadOnly).Chosen() {
+				a.openESIndexDialog(conn)
+			}
 		} else if !conn.isMongo() {
 			if m.Item(a.T("new_query_tab")).Chosen() {
 				a.newQueryTab(conn.cfg.ID)
@@ -158,6 +174,8 @@ func (a *App) connectionRow(c *ui.Context, conn *Conn) {
 					a.loadRedisKeys(conn, false)
 				case conn.isMongo():
 					a.loadMongoDatabases(conn)
+				case conn.isES():
+					a.loadESIndices(conn)
 				default:
 					a.loadSchema(conn)
 				}
@@ -197,6 +215,9 @@ func (a *App) schemaPane(c *ui.Context, conn *Conn) {
 				a.iconButton(c, icTerminal, a.T("redis_console_new"), func() { a.newRedisConsoleTab(conn.cfg.ID) }).Tooltip(a.T("redis_console_new") + "  " + ui.ShortcutText(ui.Cmd, ui.KeyT))
 			} else if conn.isMongo() {
 				a.iconButton(c, icRefresh, a.T("refresh"), func() { a.loadMongoDatabases(conn) }).Tooltip(a.T("refresh") + "  " + ui.ShortcutText(ui.Cmd, ui.KeyR))
+			} else if conn.isES() {
+				a.iconButton(c, icRefresh, a.T("refresh"), func() { a.loadESIndices(conn) }).Tooltip(a.T("refresh") + "  " + ui.ShortcutText(ui.Cmd, ui.KeyR))
+				a.iconButton(c, icPlus, a.T("es_new_index"), func() { a.openESIndexDialog(conn) }).Tooltip(a.T("es_new_index"))
 			} else {
 				a.iconButton(c, icRefresh, a.T("refresh_schema"), func() { a.loadSchema(conn) }).Tooltip(a.T("refresh_schema") + "  " + ui.ShortcutText(ui.Cmd, ui.KeyR))
 				a.iconButton(c, icTerminal, a.T("new_query_tab"), func() { a.newQueryTab(conn.cfg.ID) }).Tooltip(a.T("new_query_tab") + "  " + ui.ShortcutText(ui.Cmd, ui.KeyT))
@@ -248,6 +269,10 @@ func (a *App) schemaPane(c *ui.Context, conn *Conn) {
 	}
 	if conn.isMongo() {
 		a.mongoPane(c, conn)
+		return
+	}
+	if conn.isES() {
+		a.esPane(c, conn)
 		return
 	}
 

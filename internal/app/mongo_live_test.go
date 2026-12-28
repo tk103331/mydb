@@ -507,3 +507,75 @@ func TestLiveMongoAggregateAndIndexUI(t *testing.T) {
 		t.Fatal("_id_ index should not be droppable")
 	}
 }
+
+func TestLiveMongoCollectionManagement(t *testing.T) {
+	a, _, dbName := newMongoTestApp(t)
+	a.connect(a.selected())
+	conn := a.selected()
+	if conn.mongo == nil || conn.mongoDB != dbName {
+		t.Fatalf("mongo connection not ready: %+v", conn)
+	}
+	// Create
+	a.openMongoCollectionDialog(conn, "create", "")
+	d := a.mongoCollDlg
+	d.newName = "managed_coll"
+	a.submitMongoCollection(d)
+	if a.mongoCollDlg != nil {
+		t.Fatalf("create failed: %+v", d)
+	}
+	found := false
+	for _, c := range conn.mongoColls {
+		if c.Name == "managed_coll" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("created collection missing: %+v", conn.mongoColls)
+	}
+	// Insert a doc and open a tab before rename.
+	if err := conn.mongo.InsertDocument(context.Background(), dbName, "managed_coll", `{"_id": 1, "name": "Ada"}`); err != nil {
+		t.Fatal(err)
+	}
+	tab := a.openMongoTab(conn.cfg.ID, dbName, "managed_coll")
+	a.openMongoCollectionDialog(conn, "rename", "managed_coll")
+	d = a.mongoCollDlg
+	d.newName = "managed_renamed"
+	a.submitMongoCollection(d)
+	if a.mongoCollDlg != nil {
+		t.Fatalf("rename failed: %+v", d)
+	}
+	if tab.Mongo.collection != "managed_renamed" || tab.Title != "managed_renamed" {
+		t.Fatalf("open tab not updated after rename: %+v", tab.Mongo)
+	}
+	found = false
+	for _, c := range conn.mongoColls {
+		if c.Name == "managed_renamed" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("renamed collection missing: %+v", conn.mongoColls)
+	}
+	// Stats
+	a.openMongoCollectionDialog(conn, "stats", "managed_renamed")
+	d = a.mongoCollDlg
+	if d.busy || d.errMsg != "" || d.stats == nil || d.stats.Documents != 1 || d.stats.Indexes < 1 {
+		t.Fatalf("stats = %+v err=%q", d.stats, d.errMsg)
+	}
+	a.mongoCollDlg = nil
+	// Drop
+	a.askDropMongoCollection(conn, "managed_renamed")
+	if a.confirm == nil {
+		t.Fatal("drop confirmation missing")
+	}
+	a.confirm.OnConfirm()
+	a.confirm = nil
+	for _, c := range conn.mongoColls {
+		if c.Name == "managed_renamed" {
+			t.Fatalf("dropped collection still listed: %+v", conn.mongoColls)
+		}
+	}
+	if a.findTab(tab.ID) != nil {
+		t.Fatal("dropped collection tab remained open")
+	}
+}

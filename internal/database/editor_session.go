@@ -290,7 +290,7 @@ func (e *EditorSession) runLocked(ctx context.Context, script string, limit int,
 			fail(stmt, errors.New("roll back the failed transaction first"))
 			break
 		}
-		if e.tx != nil && (s.kind == MySQL || s.kind == MariaDB || s.kind == TiDB || s.kind == Oracle) {
+		if e.tx != nil && (s.kind == MySQL || s.kind == MariaDB || s.kind == TiDB || s.kind == OceanBase || s.kind == SingleStore || s.kind == StarRocks || s.kind == Doris || s.kind == Oracle) {
 			switch info.Verb {
 			case "SELECT", "INSERT", "UPDATE", "DELETE", "MERGE", "SHOW", "DESCRIBE", "EXPLAIN":
 			default:
