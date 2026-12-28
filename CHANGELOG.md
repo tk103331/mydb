@@ -4,6 +4,88 @@ All notable changes to MyDB are documented in this file. The section of the
 current version is included in the release notes of updates built with
 `go tool mygo build`.
 
+## 0.5.0
+
+### Transactions and data safety
+
+- **Per-tab SQL sessions**: every SQL editor reserves its own physical
+  connection so transactions and temporary tables never leak between tabs.
+- **Managed transactions**: begin, commit, rollback, savepoints and rollback
+  to savepoint from the transaction menu. Failed transactions must be rolled
+  back before commit; interrupted sessions require an explicit reset.
+- **Scoped write confirmation**: single UPDATE/DELETE statements with WHERE
+  execute inside a transaction first, show the exact affected row count and
+  commit only after confirmation. Cancelling rolls back.
+- **Production and read-only connections**: PROD badges and additional write
+  confirmation for production connections; read-only mode blocks SQL writes,
+  table edits, imports, schema/object changes and Redis/MongoDB mutations.
+- **Staged table edits**: cell updates, inserts, bulk cell updates, deletes
+  and pasted TSV/Excel blocks stay local until **Preview & Apply**. The whole
+  batch commits atomically, concurrent edits roll it back with conflict
+  details, and modified/inserted/deleted rows are visually distinguished.
+- **SQL file protection**: SHA-256 conflict detection before overwrite, staged
+  atomic saves, original line-ending preservation, and Save and Close that
+  keeps the tab open on failure or new edits.
+- **Automatic drafts**: SQL drafts and cursor positions persist locally after
+  1.2 seconds of inactivity without touching the original file; pinned and
+  named empty queries survive restart.
+
+### Workspace and editing usability
+
+- **Quick Open** (`⌘P` / `Ctrl+P`) across open tabs, saved connections, loaded
+  tables, views and columns, MongoDB collections, Redis keys and saved SQL.
+- **Tab organization and recovery**: pin tabs at the front, rename untitled
+  queries, Close Other SQL Tabs with draft/active-query protection, reopen with
+  `⌘⇧T`, and a Recently Closed menu retaining up to 20 queries or tables with
+  page, sort and filter state.
+- **Asynchronous table paging**: rows render before total counts finish,
+  counts run separately with stale-result protection, direct page jumping,
+  first/last page controls, one-extra-row next detection and automatic return
+  from empty pages.
+- **SQL Library** (`⌘⇧L`): independent saved snippets with search, editing,
+  copying, insertion into the current editor and rollback on persistence
+  failure; opening saved SQL never executes it or silently binds a removed
+  connection.
+- **Visual Filter Builder**: bound comparisons, LIKE, NULL checks, AND/OR
+  groups combined with raw WHERE, shared across paging, counting and export.
+- **Result tools**: local result search with match counts, filtered copy and
+  export, cross-tab/multi-result comparison with field details and TSV
+  reports, row inspector with binary copy and Copy Row as JSON.
+- **Editor controls**: connection switching without losing SQL, query
+  duplication, execution limit, timeout and optional history settings, font
+  size and soft wrapping.
+- **Refreshed workspace UI**: database-specific icons for all eleven engines,
+  custom title bar, persisted sidebar toggle, tab navigation, welcome page,
+  responsive dialogs and bilingual labels.
+
+### Schema management
+
+- **Database Objects browser**: list and manage views, functions, procedures,
+  triggers and sequences; open definitions in SQL tabs, edit with full-SQL
+  validation or drop with confirmation.
+- **Schema operations**: create, rename and drop databases/schemas where the
+  engine supports them.
+- **Structure enhancements**: foreign keys and CHECK constraints in metadata;
+  alter column type, nullability, default and comment where supported; add or
+  drop primary keys, foreign keys and CHECK constraints with SQL preview.
+  SQLite operations requiring a table rebuild direct the user to the SQL
+  editor instead of silently rebuilding.
+- **Table duplication**: copy table structure and optional rows within or
+  across namespaces.
+- **ER Relationship Diagram** with foreign-key connectors, and right-click
+  navigation from foreign-key values to filtered referenced rows.
+- **Runtime application icon**: embedded icon applied to macOS Dock and
+  Windows/Linux windows when running outside an app bundle.
+
+### Verification
+
+- Headless UI, SQLite and persistence tests for transactions, staged edits,
+  conflicts, read-only guards, object management, table copy, ER layout, drafts,
+  file conflicts, Quick Open and workspace workflows.
+- Full end-to-end verification against all ten server engines plus SQLite,
+  no-cgo builds for macOS/Windows/Linux and refreshed bilingual docs and
+  screenshots.
+
 ## 0.4.0
 
 ### Core editor and data grid
