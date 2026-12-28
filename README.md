@@ -10,6 +10,11 @@ Supports **SQLite, MySQL, MariaDB, PostgreSQL, CockroachDB, SQL Server, Oracle, 
 
 ## Features
 
+- **Quick Open** — Press `⌘P` or click the magnifying glass beside **Connections**. Search tabs, saved connections and SQL Library names, plus loaded SQL tables, views and columns, MongoDB collections and Redis keys. Try `main.orders` or a column name such as `quantity`. Typing searches a local snapshot. Refresh the sidebar and reopen the picker to include newly loaded objects. Choosing a connection opens it. Choosing saved SQL opens an editor without running it.
+- **Organize tabs** — Right-click a tab to pin it at the front or rename an untitled query. **Close Other SQL Tabs** keeps pinned tabs, modified queries, queries running or saving, and MongoDB and Redis tabs. Deleting a connection leaves its SQL editors open and unbound.
+- **Recover closed work** — Press `⌘⇧T` to reopen the last query or table, or choose an entry under **Recently Closed** in the title-bar tab list. Tables reopen with their page, sort and applied filters. The list holds up to 20 entries in memory and can be cleared. It expires on quit. Reopening an editor never runs its SQL.
+- **Browse large tables** — Data appears as soon as the page arrives. MyDB reads one extra row to enable **Next** and counts matches in the background when needed. Enter a page number and press Return to jump. The last-page button becomes available once the total is known. Paging and sorting reuse the count. Refresh to see changes from other clients. If a page has disappeared, MyDB returns to the first page.
+- **Workspace** — The custom title bar combines tabs, a sidebar toggle, new tab, history, commands and settings with native window controls. Drag the blank area to move the window. Use the tab list to switch between open tabs. The status bar identifies the active tab's connection. The **+** button uses the selected sidebar connection, or the active tab's connection when the sidebar is hidden.
 - **Eleven database engines** — SQLite, MySQL, MariaDB, PostgreSQL, CockroachDB, SQL Server, Oracle, TiDB, ClickHouse, MongoDB and Redis.
   - **SQL Server** uses the pure-Go `go-mssqldb` driver: schemas, tables, views, columns with formatted types, identity and computed columns, primary keys, unique and filtered indexes, `OFFSET … FETCH` paging, row edits, `SHOWPLAN_XML` execution plans, the table designer and SQL dumps; TLS modes map to `encrypt`/`TrustServerCertificate`.
   - **Oracle** uses the pure-Go `go-ora` driver: owner schemas, tables, views, columns with length/precision, identity and virtual columns, primary keys, indexes, `OFFSET … FETCH` paging, row edits, `EXPLAIN PLAN` + `DBMS_XPLAN` plans, the table designer and SQL dumps; SSL modes map to `SSL`/`SSL VERIFY`.
@@ -23,8 +28,14 @@ Supports **SQLite, MySQL, MariaDB, PostgreSQL, CockroachDB, SQL Server, Oracle, 
 - **SQL file workflow** — `⌘O` opens a `.sql` file in a new tab, `⌘S` saves and `⌘⇧S` saves as; unsaved tabs show `•` and ask before closing. Drop `.sql` files on the window to open them, or drop `.sqlite`/`.db` files to prefill the new-connection dialog. Tab context menus save, copy all SQL or close.
 - **Query results** — A virtualized grid for large result sets, right-aligned numeric columns, italic `NULL`s, switchable result sets for multi-statement scripts, raw database errors with the failing SQL, and a Cancel button for running queries. Click a column header to sort the result rows in memory by that column (numbers numerically, text case-insensitively, `NULL`s last ascending and first descending); click again to reverse, and running the query or switching result sets resets the order. When a later statement of a multi-statement script fails, the result sets that already ran stay available as tabs next to an **Error** tab (selected first), so partial results are never thrown away.
 - **Safety guard** — `DROP`, `TRUNCATE` and `UPDATE`/`DELETE` without a `WHERE` clause ask for confirmation before running.
-- **Query history** — SQL, connection, duration, affected rows and errors are saved (last 200 entries). Click an entry to open it in a new tab; copy or delete entries from the context menu.
-- **Copy and export** — Select cells and press `⌘C` to copy the block as TSV; right-click to copy a cell or a whole row, or **Copy as INSERT** to copy the row as a single `INSERT INTO … VALUES (…);` statement quoted for the current engine. Result sets export to CSV or JSON, preserving column order and numeric/boolean/time types. A table's **More** menu exports the whole table, following the active filter and ordered by primary key, as CSV or JSON.
+- **Filter results** — Search the loaded rows across all columns without running another query. **Copy** copies the selection or, when nothing is selected, all matching rows with column names as TSV. CSV and JSON exports use the matching rows in the displayed order. Running the query again or switching result sets clears the filter and sort order.
+- **Query history** — Search the last 200 entries by SQL, connection name or error and filter by success or failure. Click an entry to open its SQL in a new tab without executing it. The context menu lets you copy or delete an entry. Clear all filters to enable **Clear History**. To show up to five SQL previews on the welcome screen, enable **Settings → Behavior → Recent queries on the welcome screen**. This is off by default.
+- **SQL Library** — Bookmark selected SQL, a whole editor or an entry in query history. Use `⌘⇧L` or the title-bar bookmark to search by name, SQL or connection. Edit, copy, delete, open in a fresh tab or insert at the cursor in the current editor. Insert replaces selected text. Neither action executes SQL. Opening a snippet or history entry whose connection was removed leaves the tab unbound.
+- **Query connections** — Select the connection in the SQL toolbar to change databases between runs. The editor keeps its contents, selection and file path, refreshes completion and clears old results. Right-click a query tab to duplicate its SQL in an independent untitled tab.
+- **Filter Builder** — Open the funnel on a table or right-click a cell and choose **Filter by this value**. Combine comparisons, `LIKE`, `NOT LIKE`, `IS NULL` and `IS NOT NULL` with **Match all** or **Match any**. Values are bound as parameters. The group is joined with the applied raw `WHERE` using `AND`. Paging, counts and exports use the same filters. The clear button resets both filters.
+- **Compare Results** — Compare the current result with another SQL tab or a second result set from the same script. Choose a unique non-null column (initially the first column) or match by row position. The two sides need the same distinct column names in any order. Filter by added, removed or changed rows, inspect each difference and copy the visible differences as TSV.
+- **Inspect Row** — Right-click a cell to see the row vertically, search names or values, move through loaded rows and copy a value or row. Copying binary cells here gives the complete hex value. **Copy Row as JSON** keeps numeric and null values and encodes binary data as base64.
+- **Copy and export** — Select cells and press `⌘C` to copy the block as TSV. Right-click to copy a cell or a whole row, or choose **Copy as INSERT** for an engine-specific statement. Result sets export to CSV or JSON, preserving column order and numeric/boolean/time types. A table's **More** menu exports across pages in the current sort order with primary-key tie-breaks where available.
 - **SQL dump / export database** — **Export Database (SQL)…** (connection context menu or command palette) writes a schema-and-data `.sql` dump of a database/schema: `CREATE TABLE`/`CREATE VIEW` statements followed by batched `INSERT`s, streamed to disk so large tables do not fill memory. Choose a namespace and whether to include schema, data or both. Values are rendered with engine-specific literal syntax (MySQL backslash escapes, PostgreSQL standard-conforming quoting with `\x` bytea, ClickHouse escapes, SQLite hex blobs) and generated/computed columns are skipped so the dump restores cleanly. Schema dumps also include standalone indexes and triggers (SQLite), indexes, triggers, functions and sequences (PostgreSQL) and triggers (MySQL/MariaDB); the dialog shows which table is being written and how many rows have been exported, and Cancel stops the export. Works for SQLite, MySQL, MariaDB, TiDB, PostgreSQL, CockroachDB, SQL Server, Oracle and ClickHouse.
 - **CSV / Excel import** — The table **More → Import CSV / Excel** menu (or the command palette) imports a CSV, TSV or Excel workbook (`.xlsx` / `.xlsm`, first worksheet) into the active table: CSV delimiters (comma, tab, semicolon) are detected automatically; Excel shared strings, inline/rich strings, numbers and booleans are read and the sheet name is shown; you can choose whether the first row is a header and whether empty values become `NULL`, remap every source column to any table column (so mismatched headers, headerless files and Excel exports work too) and ignore extra columns. Import runs in one transaction: any failing row rolls the whole batch back and the error names the row.
 - **Table data and editing** — Paged reads (50–1000 rows per page) with a raw `WHERE` filter and header-click sorting. Tables with a primary key support inline cell editing, adding rows, and deleting selected rows in a transaction keyed by the primary key. Tables without a primary key and views are read-only.
@@ -49,13 +60,67 @@ Supports **SQLite, MySQL, MariaDB, PostgreSQL, CockroachDB, SQL Server, Oracle, 
 - **Sort table data by clicking headers** — Click any column header in a table's Data grid to sort by that column (click again to reverse; the header shows an arrow). Sorting runs as a database `ORDER BY`, with the primary key as a tie-breaker so paging stays stable, and survives filtering.
 - **Redis command console** — Open it from the sidebar terminal button, the connection context menu or `⌘T` on a Redis connection: one command per line (quoted arguments, backslash escapes and `#` comments are supported), run with `⌘⏎`, with redis-cli-style replies (numbered arrays/hashes, integers, errors in red). `FLUSHALL`, `FLUSHDB`, `SHUTDOWN` and `SWAPDB` ask for confirmation first; output can be cleared and input copied.
 - **Session restore** — Closing the app remembers the open tabs: query tabs with SQL (unsaved SQL comes back still marked unsaved), SQL file tabs (compared with the file on disk, so unsaved changes keep prompting), table data/structure tabs, Redis key tabs and Redis console input, along with the active tab and new-tab numbering. On the next launch the remembered connection and the active tab's connection reconnect automatically; tabs on other connections load once their connection opens and show Retry instead of spinning while disconnected.
-- **Settings panel** — Open with `⌘,`, the gear button at the bottom right of the status bar, MyDB → Settings… or the command palette: theme (follow system / light / dark), interface language, default rows per page for newly opened table tabs (50–1000), whether destructive SQL asks for confirmation first (turn it off to run `DROP` or `UPDATE`/`DELETE` without `WHERE` directly; dangerous Redis commands still confirm), and view or copy the data directory path, whether MyDB checks for updates automatically at launch (with a **Check for Updates…** button), and whether prerelease versions are offered. Changes apply immediately and are saved.
+- **Settings panel** — Open with `⌘,`, the gear on the right of the title bar, MyDB → Settings… or the command palette. Choose the theme, language, default page size (50–1000 rows), SQL confirmation behavior and update preferences. You can also copy the data directory path and check for updates manually. Changes apply immediately and are saved. Dangerous Redis commands always ask for confirmation.
 - **Software updates** — Released builds check the GitHub release feed for a newer version in the background at launch (at most once a day) and show an **Update X.Y.Z** pill in the status bar when one is available; automatic checks can be turned off in Settings. **MyDB → Check for Updates…** (also in Settings and the command palette) renders the Markdown release notes, links to the release page, can **Skip This Version** (automatic checks stay quiet until a newer one appears) and, in builds that can write to their install location, installs the signed update in place with download progress before offering **Restart Now**. Updates are Ed25519-signed and verified against the public key in `mygo.json`; development and package-manager builds fall back to a read-only GitHub releases check so they still show the latest version and notes, and can be toggled to include prereleases in Settings.
 - **Release workflow (GitHub Actions)** — Pushing a `v*` tag that matches `version` in `mygo.json` creates a draft GitHub release, builds macOS, Windows and Linux packages on separate runners, uploads signed update archives, deltas and manifests when `MYGO_UPDATER_PRIVATE_KEY` is configured (or the plain installers when it is not), and publishes the release. Prerelease tags such as `v0.3.0-beta.1` are published as prereleases; release notes come from `CHANGELOG.md`.
 - **Interface** — Follows the system light/dark appearance; resizable sidebar and result split with persisted sizes; remembered window bounds; English and Simplified Chinese (MyDB menu → Language).
-- **Command palette** — `⌘K` for new/open/save SQL, new connection, run, run statement at cursor, export database as SQL, refresh, history, reconnect, format SQL, new table, export table, import CSV, check for updates and more.
+- **Command palette** — Click the magnifying glass in the title bar or press `⌘K` outside text fields. Search for an open tab by name or connection, toggle the sidebar, or find commands to run and format SQL, manage connections and tables, import or export data and check for updates.
+
+- **SQL editor and execution settings** — Change font size (10–32), wrap long lines and set a row cap per result (1–100,000, default 10,000). The timeout applies to the whole script or execution plan in seconds (0 disables it). Earlier successful results remain available after a timeout. Turning off history recording stops new entries. Existing history, saved snippets and session tabs remain on disk.
+
+
+### Transactions and safe editing
+
+- Each SQL tab reserves its own database connection. Transactions and temporary tables do not leak into other tabs.
+- The transaction menu supports Begin, Commit, Rollback, Savepoint and rollback to savepoint. A failed statement blocks commit until rollback.
+- Single UPDATE/DELETE statements with a WHERE clause run in a transaction first and show the actual affected row count before commit. Cancelling rolls back.
+- Connections can be marked **Production** (with a PROD badge and write confirmation) or **Read-only** (SQL writes, table edits, imports, database objects and Redis/MongoDB writes are blocked).
+- Table edits are staged: update, insert, bulk-set selected cells, delete and paste TSV/Excel blocks remain local until **Preview & Apply**. Changes commit in one transaction; concurrent modifications cause the entire batch to roll back and remain available for review or discard. Rows show changed, inserted and deleted styles.
+- DDL operations show the generated SQL preview.
+
+### Drafts and external file changes
+
+After about 1.2 seconds without edits, MyDB saves the SQL draft and cursor in the local session. Pinned and named empty queries also survive restarts. The original SQL file changes only when you save. **Save and Close** leaves the tab open if the write fails, you cancel, or you make further edits during the save.
+
+Saving preserves line endings and checks the destination before replacing it. If another application changed the file, choose **Save As** to keep both copies, **Cancel** to keep editing, or **Overwrite** to replace the disk copy. On restart, a clean tab reads the current file and an unsaved draft keeps your edits.
+
+
+### Schema management
+
+- **Objects** opens views, functions, procedures, triggers and sequences for the selected schema. Open an existing definition in a SQL tab, edit it, or drop it with confirmation.
+- Database/schema creation, rename and drop are available where the engine supports them (SQLite and Oracle schema ownership limitations are explained in the dialog).
+- The Structure view shows columns, primary keys, unique indexes, foreign keys and CHECK constraints. Alter column type/default/not-null/comment where supported, manage primary keys, foreign keys and checks with SQL preview, and rename/drop columns or indexes as before. SQLite requires a table rebuild for type/constraint changes, so those actions direct you to the SQL editor instead of silently rebuilding.
+- **Duplicate Table** copies a table structure and optionally its rows to the same or another namespace when supported by the engine. Generic copies do not duplicate foreign keys, triggers or CHECK constraints.
+- **ER Diagram** lays out tables in a schema with relationship connectors from foreign keys.
+- Right-click a foreign-key value in table data to **Open referenced row**, which opens the referenced table filtered to that value.
 
 ### Screenshots
+
+Click a database icon on the welcome screen to start a connection with that engine's defaults. When tabs belong to different connections, each tab shows its engine icon. Hover over a tab to check its connection name.
+
+| Database shortcuts | Dark theme in Simplified Chinese |
+| --- | --- |
+| ![Welcome screen with all 11 database types](docs/screenshots/welcome.png) | ![Database icons in dark mode](docs/screenshots/welcome-dark.png) |
+
+| Quick Open | Jump to a table page |
+| --- | --- |
+| ![Search across loaded objects and tabs](docs/screenshots/quick-open.png) | ![Page 12 in a compact window](docs/screenshots/page-navigation.png) |
+
+| Multiple connections | Filtering a result set in a narrow window |
+| --- | --- |
+| ![Tabs with engine icons](docs/screenshots/multi-connection.png) | ![Filtered query results](docs/screenshots/filtered-results.png) |
+
+| ER Relationship Diagram |
+| --- |
+| ![ER relationship diagram](docs/screenshots/er-diagram.png) |
+
+| SQL Library | Filter Builder |
+| --- | --- |
+| ![Saved SQL](docs/screenshots/sql-library.png) | ![Combined table conditions](docs/screenshots/filter-builder.png) |
+
+| Compare Results | Inspect Row |
+| --- | --- |
+| ![Differences by key](docs/screenshots/compare-results.png) | ![Row details](docs/screenshots/row-inspector.png) |
 
 | Table data and paging | Table structure |
 | --- | --- |
@@ -226,12 +291,17 @@ Use `⌘` on macOS and `Ctrl` on Windows/Linux.
 | --- | --- |
 | `⌘⏎` | Run the current query (only the selected SQL when there is a selection) |
 | `⌘⇧⏎` | Run only the SQL statement under the caret |
-| `⌘T` | New query tab (SQL connections) or Redis command tab (Redis connections) |
+| `⌘T` | Open a SQL query, a Redis console or the MongoDB collection browser |
+| `⌘P` | Quick Open across tabs, connections, loaded objects and saved SQL |
+| `⌘⇧T` | Reopen the most recently closed query or table |
+| `⌘B` | Show or hide the sidebar. MyDB remembers your choice. |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab on all platforms |
 | `⌘O` | Open a SQL file in a new tab |
 | `⌘S` / `⌘⇧S` | Save / Save SQL As |
 | `⌘⇧N` | New connection |
 | `⌘R` | Refresh the active table, Redis key/keys, or the selected connection's schema |
 | `⌘⇧H` | Open query history |
+| `⌘⇧L` | Open the SQL Library |
 | `⌘K` | Command palette (when no text field has focus) |
 | `⌘,` | Open Settings |
 | `⌘W` | Close the active tab (asks first for unsaved SQL), or the window when no tab is open |
@@ -241,8 +311,9 @@ Use `⌘` on macOS and `Ctrl` on Windows/Linux.
 
 ## Data and security
 
+- Session drafts, file paths and cursor positions are stored locally even when query history is disabled. Treat the data directory as sensitive. Recently closed entries are kept in memory separately from open tabs.
 - The default data directory is `os.UserConfigDir()/mydb`: `~/Library/Application Support/mydb` on macOS, usually `~/.config/mydb` on Linux and `%AppData%\mydb` on Windows. Set `MYDB_HOME` to override it for tests, portable installs or separate profiles.
-- `mydb.json` (`0600`) stores connections without passwords, query history and layout settings. A corrupt file is moved aside as `mydb.json.bak` so the app still starts.
+- `mydb.json` (`0600`) stores connection details without connection passwords, preferences, history, snippets and session tabs. SQL text is stored in plain text. Avoid embedding secrets in SQL. A corrupt file is backed up as `mydb.json.bak`.
 - Passwords live in the OS credential store via `mygo.Secrets`. They are read on a background goroutine when connecting or opening the edit dialog, so the UI never blocks.
 - Packaged builds use the `dev.mydb.app` identifier; `mygo dev` builds keep their secrets under a separate development service name.
 
@@ -284,6 +355,8 @@ Use `⌘` on macOS and `Ctrl` on Windows/Linux.
 │   ├── store/                 Persistence: connections, history, settings, session tabs, keychain/file secrets
 │   └── app/                   MyGo native UI
 │       ├── app.go             State, root view, command palette, status bar, main pane
+│       ├── workspace.go       Custom title bar, shared toolbars, dialogs and recent queries
+│       ├── engines.go         Embedded database icons, picker and welcome shortcuts
 │       ├── sidebar.go         Connection list and SQL schema outline
 │       ├── tabs.go            Tab management, query and table tabs
 │       ├── query.go           SQL toolbar, editor, results (incl. Error tab, header sorting), run/current-statement and cancel
@@ -316,7 +389,7 @@ Use `⌘` on macOS and `Ctrl` on Windows/Linux.
 
 - **Pure-Go drivers**: SQLite uses `modernc.org/sqlite`, MySQL/MariaDB use `go-sql-driver/mysql`, PostgreSQL uses `pgx/v5/stdlib`, ClickHouse uses `ClickHouse/clickhouse-go/v2` over its native protocol, SQL Server uses `microsoft/go-mssqldb`, Oracle uses `sijms/go-ora/v2`, CockroachDB uses pgx over the PostgreSQL protocol, TiDB uses `go-sql-driver/mysql`, MongoDB uses `mongo-go-driver` and Redis uses `redis/go-redis/v9`, so `GOOS=linux` and `GOOS=windows` cross-compile with no C toolchain.
 - **Threading**: All UI state is owned by the UI thread. Connections, schema inspection, queries, Redis scans/writes, imports and exports run on background goroutines and publish their results through `Window.Update`. Tests inject a synchronous executor so flows are deterministic.
-- **Limits**: A single SQL statement keeps at most 10,000 rows in memory and marks the result truncated. Table reads use `LIMIT/OFFSET` with a stable primary-key order; whole-table export reads at most 100,000 rows and reports truncation; Redis collections show the first 1,000 items and mark truncation.
+- **Limits** — SQL results default to 10,000 rows per statement and show a truncation indicator. Table reads use server-side paging. Whole-table export reads at most 100,000 rows and reports truncation. Redis collections show the first 1,000 items and mark truncation.
 - **Parameterized writes and transactions**: Cell updates, inserts, deletes and batched CSV imports bind parameters rather than interpolating user input; imports and multi-row deletes run in transactions. Table filters and Redis glob patterns are passed as typed by the user, and errors are shown with a Retry button.
 - **Redis details**: Single-node Redis is supported (no Cluster or Sentinel yet). String writes use `SET ... KEEPTTL` so existing expiry is preserved. Rename uses `RENAMENX`, so a destination key that already exists is reported to the user instead of being overwritten. Deleting a list element marks it with a unique token and removes that token inside a transaction, so equal values elsewhere in the list stay intact.
 - **SQL dump details**: The dump streams through an `io.Writer`, inspects each table, and keeps only the columns the engine can insert (generated/computed columns are skipped). Inserts are batched in groups of 50. It covers tables, indexes inside `CREATE TABLE`, views and table data; stored procedures/functions, triggers, sequences, owners, grants and comments are not included. ClickHouse table data is dumped read-only in the same way, using its literal syntax (`unhex`, backslash escapes).
@@ -399,10 +472,10 @@ go test -p 1 ./internal/app/ -count=1
 - SSH tunnels support passwords, OpenSSH private keys, ssh-agent and host-key verification with trust on first use; ProxyJump/chained jump hosts, per-host key policies (strict-only mode in the UI), ssh-agent forwarding and database client certificates are not supported yet.
 - Session restore does not keep query results, Redis console output, table filters/sorts or page numbers (tables and MongoDB documents reload from the first page, in default `_id` order).
 - In-place updates require a signed release build that can write to its install location (`mygo.Updater.Enabled()`): development builds and package-manager installs (`/opt`, AppImage) fall back to a read-only release check and cannot self-update. Prereleases are only offered when enabled in Settings, there is no download cancel or delta progress beyond bytes, and skipping a version is remembered for automatic checks only.
-- No data compare, ER diagrams or visual explain plans yet; there is no SQL dump import, and query-result sorting is in memory on the loaded rows only (paged table sorting runs on the server).
+- Result comparison uses only loaded rows after local filtering. It compares displayed text across drivers, distinguishes SQL `NULL` from text and checks binary cells byte for byte. It does not compare entire databases or synchronize changes. For position matching, use a deterministic sort order.
 - Excel import reads the first worksheet only; formula cells use their cached value (empty without one), merged cells/styles and Excel date serial numbers are read as raw values; formatted dates, legacy `.xls` files and choosing among sheets are not supported yet.
-- The settings panel does not include editor font size/zoom or customizable shortcuts yet.
-- The filter box accepts raw SQL `WHERE` conditions; there is no visual query builder.
+- Keyboard shortcuts are fixed. Query timeouts request cancellation through the driver and do not undo completed writes.
+- The filter builder supports one group. Use the raw SQL box for nested conditions or expressions.
 - Binary cells are shown read-only in the grid (hex or byte count) and cannot be edited as SQL BLOBs in the UI yet.
 - Query result grids are read-only; edit table data from a table's Data tab (requires a primary key).
 - Natural next steps: visual explain plans, ER diagrams, table alter dialog, SQL dump import, more engines, multiple windows, AI/MCP integration.

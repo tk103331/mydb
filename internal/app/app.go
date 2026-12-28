@@ -26,6 +26,8 @@ type Options struct {
 	Post       func(func())      // publishes a state change to the UI thread
 	Updates    UpdateBackend     // update checker; nil uses mygo.Updater
 	UpdateRepo string            // owner/repo used for read-only update checks
+	Icon       []byte            // optional PNG shown in Dock/taskbar when not bundled
+	RuntimeOS  string
 }
 
 // ConnStatus is where a connection is in its lifecycle.
@@ -109,14 +111,19 @@ type App struct {
 	selectedConn string
 	connSel      int
 	connList     ui.ListState
+	icon         []byte
+	runtimeOS    string
 
 	tabs       []*Tab
 	activeTab  string
+	visibleTab string
+	tabStripW  float32
 	nextTab    int
 	querySeq   int
 	consoleSeq int
 
 	sidebarW        float32
+	sidebarHidden   bool
 	resultPct       float32
 	localePref      string
 	themePref       string // "", light or dark
@@ -127,30 +134,51 @@ type App struct {
 	prereleases     bool
 	lastUpdateCheck int64
 	lang            string
-	showWelcome     bool
+	showRecent      bool
+	editorSize      int
+	softWrap        bool
+	queryLimit      int
+	queryTimeout    int
+	skipHistory     bool
+	library         *sqlLibrary
+	filterDialog    *filterDialog
+	comparison      *comparison
+	inspector       *rowInspector
 
-	connDlg      *ConnDialog
-	cellEdit     *CellEdit
-	rowAdd       *RowAdd
-	importDlg    *ImportDialog
-	redisOp      *RedisOp
-	mongoDoc     *MongoDocDialog
-	mongoIndex   *MongoIndexDialog
-	dumpDlg      *DumpDialog
-	designer     *TableDesigner
-	tableOp      *TableOp
-	confirm      *Confirm
-	historyOpen  bool
-	historyList  ui.ListState
-	historySel   int
-	settingsOpen bool
-	aboutOpen    bool
+	connDlg        *ConnDialog
+	cellEdit       *CellEdit
+	changePreview  *changePreview
+	objectBrowser  *objectBrowser
+	namespaceDlg   *namespaceDialog
+	alterColumnDlg *alterColumnDialog
+	constraintDlg  *constraintDialog
+	copyDlg        *tableCopyDialog
+	erd            *erDialog
+	rowAdd         *RowAdd
+	importDlg      *ImportDialog
+	redisOp        *RedisOp
+	mongoDoc       *MongoDocDialog
+	mongoIndex     *MongoIndexDialog
+	dumpDlg        *DumpDialog
+	designer       *TableDesigner
+	tableOp        *TableOp
+	confirm        *Confirm
+	historyOpen    bool
+	historyList    ui.ListState
+	historySel     int
+	historyFilter  string
+	historyStatus  int
+	settingsOpen   bool
+	aboutOpen      bool
 
 	updates    UpdateBackend
 	upd        UpdateState
 	updateOpen bool
 
 	palette command.State
+	quick   quickOpen
+	closed  []closedTab
+	rename  *tabRename
 
 	toasts []string
 
@@ -198,6 +226,8 @@ func New(opts Options) (*App, error) {
 		asyncFn:         opts.Async,
 		postFn:          opts.Post,
 		updates:         opts.Updates,
+		icon:            opts.Icon,
+		runtimeOS:       opts.RuntimeOS,
 		historyList:     ui.ListState{},
 	}
 	if a.updates == nil {
@@ -206,8 +236,21 @@ func New(opts Options) (*App, error) {
 	a.historySel = -1
 	settings := st.Settings()
 	if settings.SidebarWidth > 0 {
-		a.sidebarW = settings.SidebarWidth
+		a.sidebarW = max(220, min(440, settings.SidebarWidth))
 	}
+	a.sidebarHidden = settings.SidebarHidden
+	a.showRecent = settings.ShowRecent
+	a.editorSize = settings.EditorSize
+	if a.editorSize < 10 || a.editorSize > 32 {
+		a.editorSize = 13
+	}
+	a.softWrap = settings.SoftWrap
+	a.queryLimit = settings.QueryLimit
+	if a.queryLimit < 1 || a.queryLimit > 100000 {
+		a.queryLimit = database.DefaultMaxRows
+	}
+	a.queryTimeout = max(0, min(settings.QueryTimeout, 86400))
+	a.skipHistory = settings.SkipHistory
 	if settings.ResultPercent > 0 {
 		a.resultPct = settings.ResultPercent
 	}
@@ -253,16 +296,45 @@ func (a *App) orderIndex(id string) int {
 // OpenWindow creates the main window and connects the remembered
 // connection. Call it from mygo.App.WhenReady.
 func (a *App) OpenWindow() {
+	mygo.Theme.SetSource(mygo.ThemeSource(a.themePref))
 	a.win = mygo.NewWindow(mygo.WindowOptions{
-		Title:     "MyDB",
-		Width:     1360,
-		Height:    860,
-		MinWidth:  1040,
-		MinHeight: 640,
-		StateKey:  "main",
-		Content:   ui.View(a.view),
+		TitleBarStyle:        mygo.TitleBarHiddenInset,
+		TitleBarHeight:       titleBarHeight,
+		TrafficLightPosition: &mygo.Point{X: 14, Y: (titleBarHeight - 14) / 2},
+		Title:                "MyDB",
+		Width:                1360,
+		Height:               860,
+		MinWidth:             1040,
+		MinHeight:            640,
+		StateKey:             "main",
+		Content:              ui.View(a.view),
 	})
-	a.win.OnClosed(func() { a.persistSettings() })
+	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
+		if a.protectedWork("") {
+			e.PreventDefault()
+		}
+	})
+	a.win.OnClose(func(e *mygo.CloseEvent) {
+		if a.protectedWork("") {
+			e.PreventDefault()
+			a.invalidate()
+		}
+	})
+	a.win.OnClosed(func() {
+		a.persistSettings()
+		for _, tab := range a.tabs {
+			if tab.Query != nil {
+				a.releaseEditor(tab.Query)
+			}
+		}
+	})
+	if len(a.icon) > 0 {
+		if a.runtimeOS == "darwin" {
+			_ = mygo.App.Dock.SetIcon(a.icon)
+		} else {
+			_ = a.win.SetIcon(a.icon)
+		}
+	}
 	// Connect the remembered connection and the connection of the active
 	// restored tab, if they differ. Other restored tabs wait for their
 	// connection to be opened and show a Retry action meanwhile.
@@ -326,6 +398,13 @@ func (a *App) flushToasts(c *ui.Context) {
 func (a *App) persistSettings() {
 	s := a.store.Settings()
 	s.SidebarWidth = a.sidebarW
+	s.SidebarHidden = a.sidebarHidden
+	s.ShowRecent = a.showRecent
+	s.EditorSize = a.editorSize
+	s.SoftWrap = a.softWrap
+	s.QueryLimit = a.queryLimit
+	s.QueryTimeout = a.queryTimeout
+	s.SkipHistory = a.skipHistory
 	s.ResultPercent = a.resultPct
 	s.LastConnection = a.selectedConn
 	s.Locale = a.localePref
@@ -448,9 +527,7 @@ func (a *App) connect(conn *Conn) {
 				if c == nil || c.cfg.ID != id || c.connectSeq != seq {
 					return
 				}
-				c.status = ConnError
-				c.errMsg = errMsg
-				a.invalidate()
+				a.connectionFailed(c, errMsg)
 			})
 			return
 		}
@@ -513,9 +590,7 @@ func (a *App) connect(conn *Conn) {
 				if c == nil || c.cfg.ID != id || c.connectSeq != seq {
 					return
 				}
-				c.status = ConnError
-				c.errMsg = errMsg
-				a.invalidate()
+				a.connectionFailed(c, errMsg)
 			})
 			return
 		}
@@ -558,11 +633,12 @@ func (a *App) connect(conn *Conn) {
 					c.treeGen++
 					c.outline.Generation = c.treeGen
 					c.treeRow = -1
+					for _, tab := range a.tabs {
+						if tt := tab.Table; tt != nil && tt.connID == id {
+							tt.waitForSchema()
+						}
+					}
 					a.loadSchema(c)
-					// Refresh any tabs that were left open while the
-					// connection was reconnecting.
-					a.reloadTableTabsFor(id)
-					a.reloadRedisTabsFor(id)
 				})
 				return
 			}
@@ -578,11 +654,29 @@ func (a *App) connect(conn *Conn) {
 			if c == nil || c.cfg.ID != id || c.connectSeq != seq {
 				return
 			}
-			c.status = ConnError
-			c.errMsg = errMsg
-			a.invalidate()
+			a.connectionFailed(c, errMsg)
 		})
 	})
+}
+
+func (a *App) connectionFailed(c *Conn, errMsg string) {
+	c.status, c.errMsg = ConnError, errMsg
+	for _, tab := range a.tabs {
+		if tab.connID() != c.cfg.ID {
+			continue
+		}
+		if tt := tab.Table; tt != nil {
+			tt.stopReads()
+			tt.errMsg = errMsg
+		}
+		if r := tab.Redis; r != nil {
+			r.loading, r.errMsg = false, errMsg
+		}
+		if m := tab.Mongo; m != nil {
+			m.loading, m.errMsg = false, errMsg
+		}
+	}
+	a.invalidate()
 }
 
 // dialThroughTunnel opens an SSH tunnel when cfg has an SSH host set and
@@ -635,12 +729,21 @@ func (a *App) reloadRedisTabsFor(connID string) {
 	}
 }
 
-// reloadTableTabsFor refreshes the page of every table tab of a connection.
-func (a *App) reloadTableTabsFor(connID string) {
+// Only resume tabs waiting for this schema. Other open pages keep their
+// selections on a sidebar refresh.
+func (a *App) resumeTableTabs(connID string, err error) {
 	for _, tab := range a.tabs {
-		if tab.Kind == tabTable && tab.Table != nil && tab.Table.connID == connID {
-			a.reloadTable(tab, false)
+		tt := tab.Table
+		if tt == nil || tt.connID != connID || !tt.waitingSchema {
+			continue
 		}
+		tt.waitingSchema = false
+		if err != nil {
+			tt.loading = false
+			tt.errMsg = a.Tf("table_load_failed", err.Error())
+			continue
+		}
+		a.reloadTable(tab, false)
 	}
 }
 
@@ -681,9 +784,11 @@ func (a *App) loadSchema(conn *Conn) {
 			c.loadingSchema = false
 			if err != nil {
 				c.schemaErr = err.Error()
+				a.resumeTableTabs(id, err)
 				return
 			}
 			c.namespaces = nss
+			a.resumeTableTabs(id, nil)
 			c.treeGen++
 			c.outline.Generation = c.treeGen
 			// Expand the tree when only one namespace has tables, including
@@ -727,6 +832,15 @@ func (a *App) disconnect(conn *Conn) {
 	}
 	conn.schemaSeq++
 	conn.connectSeq++
+	for _, tab := range a.tabs {
+		if q := tab.Query; q != nil && q.connID == conn.cfg.ID {
+			a.releaseEditor(q)
+		}
+		if tt := tab.Table; tt != nil && tt.connID == conn.cfg.ID {
+			tt.stopReads()
+			tt.errMsg = a.T("connection_not_ready")
+		}
+	}
 	if conn.sess != nil {
 		_ = conn.sess.Close()
 		conn.sess = nil
@@ -810,16 +924,33 @@ func (a *App) view(c *ui.Context) {
 	case "light":
 		base = ui.LightTheme().WithPreferences(c.Preferences())
 	}
-	t := *base.WithAccent(ui.Hex("#2f6fed"))
-	t.Radius = 7
+	t := workspaceTheme(base, c.Preferences())
 	c.SetTheme(&t)
 
 	a.flushToasts(c)
 
-	if !c.FocusTakesText() && c.Shortcut(ui.Cmd, ui.KeyK) {
-		a.palette.Open = true
-	}
 	if a.overlayClosed() {
+		if c.Shortcut(ui.Cmd, ui.KeyP) {
+			a.showQuickOpen()
+		}
+		if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyT) {
+			a.reopenTab()
+		}
+		if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyL) {
+			a.library = &sqlLibrary{}
+		}
+		if !c.FocusTakesText() && c.Shortcut(ui.Cmd, ui.KeyK) {
+			a.palette.Open = true
+		}
+		if c.Shortcut(ui.Cmd, ui.KeyB) {
+			a.toggleSidebar()
+		}
+		if c.Shortcut(ui.Ctrl, ui.KeyTab) {
+			a.cycleTab(1)
+		}
+		if c.Shortcut(ui.Ctrl|ui.Shift, ui.KeyTab) {
+			a.cycleTab(-1)
+		}
 		if c.Shortcut(ui.Cmd, ui.KeyEnter) {
 			a.runActiveQuery()
 		}
@@ -839,13 +970,18 @@ func (a *App) view(c *ui.Context) {
 
 	root := ui.Column(c).Fill().Background(t.Background)
 	root.Children(func() {
-		split := ui.Split(c, &a.sidebarW, func() {
-			a.sidebar(c)
-		}, func() {
-			a.mainPane(c)
-		}).SplitLimits(ui.SplitLimits{FirstMin: 220, FirstMax: 440}).SplitReset(defaultSidebarW).Grow(1)
-		if split.Changed() {
-			a.persistSettings()
+		a.titleBar(c)
+		if a.sidebarHidden {
+			ui.Column(c).Grow(1).Basis(0).Children(func() { a.mainPane(c) })
+		} else {
+			split := ui.Split(c, &a.sidebarW, func() {
+				a.sidebar(c)
+			}, func() {
+				a.mainPane(c)
+			}).SplitLimits(ui.SplitLimits{FirstMin: 220, FirstMax: 440}).SplitReset(defaultSidebarW).Grow(1)
+			if split.Changed() {
+				a.persistSettings()
+			}
 		}
 		a.statusBar(c)
 	})
@@ -854,11 +990,18 @@ func (a *App) view(c *ui.Context) {
 	}
 
 	a.commandPalette(c)
+	a.quickPalette(c)
 	a.dialogs(c)
 }
 
 func (a *App) overlayClosed() bool {
-	return a.connDlg == nil && a.cellEdit == nil && a.rowAdd == nil && a.importDlg == nil && a.redisOp == nil && a.mongoDoc == nil && a.mongoIndex == nil && a.dumpDlg == nil && a.designer == nil && a.tableOp == nil && !a.updateOpen && a.confirm == nil && !a.historyOpen && !a.settingsOpen && !a.palette.Open
+	if a.quick.state.Open || a.rename != nil {
+		return false
+	}
+	if a.library != nil || a.filterDialog != nil || a.comparison != nil || a.inspector != nil {
+		return false
+	}
+	return a.connDlg == nil && a.cellEdit == nil && a.rowAdd == nil && a.changePreview == nil && a.objectBrowser == nil && a.namespaceDlg == nil && a.alterColumnDlg == nil && a.constraintDlg == nil && a.copyDlg == nil && a.erd == nil && a.importDlg == nil && a.redisOp == nil && a.mongoDoc == nil && a.mongoIndex == nil && a.dumpDlg == nil && a.designer == nil && a.tableOp == nil && !a.updateOpen && a.confirm == nil && !a.historyOpen && !a.settingsOpen && !a.palette.Open
 }
 
 func (a *App) statusBar(c *ui.Context) {
@@ -866,25 +1009,29 @@ func (a *App) statusBar(c *ui.Context) {
 	bar := ui.Row(c).Height(26).Shrink(0).Padding(0, 10).Gap(8).AlignItems(ui.Center).
 		Background(t.Surface).BorderWidth(1, 0, 0, 0).BorderColor(t.Border)
 	bar.Children(func() {
-		if conn := a.selected(); conn != nil {
+		conn := a.selected()
+		if tab := a.activeTabRef(); tab != nil {
+			conn = a.conns[tab.connID()]
+		}
+		if conn != nil {
 			a.statusDot(c, conn, 7)
-			ui.Text(c, conn.cfg.Name).FontSize(11.5).FontWeight(500).SingleLine()
-			meta := databaseKindOf(conn.cfg).Label()
+			a.safetyBadges(c, conn)
+			ui.Text(c, conn.cfg.Name).FontSize(11.5).FontWeight(500).MaxWidth(260).SingleLine().Tooltip(conn.cfg.Name)
+			kind := databaseKindOf(conn.cfg)
+			engineIcon(c, kind, 15)
+			meta := kind.Label()
 			if conn.status == ConnReady && conn.version != "" {
-				meta += " · " + conn.version
+				if strings.HasPrefix(conn.version, meta+" ") {
+					meta = conn.version
+				} else {
+					meta += " · " + conn.version
+				}
 			}
-			ui.Text(c, meta).FontSize(11.5).TextColor(t.TextMuted).SingleLine()
+			ui.Text(c, meta).FontSize(11.5).TextColor(t.TextMuted).MaxWidth(440).SingleLine().Tooltip(meta)
 		} else {
 			ui.Text(c, a.T("status_offline")).FontSize(11.5).TextColor(t.TextMuted)
 		}
 		ui.Spacer(c)
-		settingsBtn := ui.Button(c, "").Height(20).Padding(1, 5).Radius(4).Label(a.T("settings_title")).Tooltip(a.T("settings_tooltip"))
-		settingsBtn.Children(func() {
-			ui.Icon(c, icSettings).Size(12, 12).TextColor(t.TextMuted)
-		})
-		if settingsBtn.Clicked() {
-			a.settingsOpen = true
-		}
 		if a.upd.info != nil && !a.upd.installed && (a.upd.manual || a.upd.info.Version != a.skippedUpdate) {
 			label := a.Tf("update_pill", a.upd.info.Version)
 			pill := ui.Button(c, "").Height(20).Padding(1, 7).Radius(4).Label(label).Tooltip(a.T("update_tooltip"))
@@ -915,7 +1062,7 @@ func (a *App) statusDot(c *ui.Context, conn *Conn, size float32) ui.Element {
 	return ui.Box(c).Size(size, size).Radius(size / 2).Background(color).Shrink(0)
 }
 
-// mainPane draws the tab strip and the active tab or the welcome page.
+// mainPane draws the active tab or the welcome page below the title bar.
 func (a *App) mainPane(c *ui.Context) {
 	t := c.Theme()
 	col := ui.Column(c).Fill().Background(t.Background)
@@ -924,9 +1071,6 @@ func (a *App) mainPane(c *ui.Context) {
 			a.welcome(c)
 			return
 		}
-		// Opening a new query tab is always one click away at the right end
-		// of the tab strip.
-		a.actionBar(c)
 		tab := a.activeTabRef()
 		if tab == nil {
 			a.activeTab = ""
@@ -948,32 +1092,16 @@ func (a *App) mainPane(c *ui.Context) {
 	})
 }
 
-// actionBar is the compact header above the tab content: tabs on the left,
-// global actions (history, new query) on the right.
-func (a *App) actionBar(c *ui.Context) {
-	t := c.Theme()
-	bar := ui.Row(c).Height(40).Shrink(0).AlignItems(ui.Stretch).
-		Background(t.Background).BorderWidth(0, 0, 1, 0).BorderColor(t.Border)
-	bar.Children(func() {
-		ui.ScrollHorizontal(c).Grow(1).Gap(2).Padding(4, 6).Children(func() {
-			for _, tab := range a.tabs {
-				a.tabButton(c, tab)
-			}
-		})
-		ui.Row(c).Shrink(0).Gap(4).Padding(0, 8).AlignItems(ui.Center).Children(func() {
-			a.iconButton(c, icClock, a.T("history"), func() { a.openHistory() }).Tooltip(a.T("history"))
-			a.iconButton(c, icPlus, a.T("new_query_tab"), func() { a.newQueryTabForSelected() }).Tooltip(a.T("new_query_tab") + "  ⌘T")
-		})
-	})
-}
-
-func (a *App) tabButton(c *ui.Context, tab *Tab) {
+func (a *App) tabButton(c *ui.Context, tab *Tab, multiple, reveal bool) {
 	t := c.Theme()
 	active := tab.ID == a.activeTab
-	el := ui.Row(c.Key(tab.ID)).Height(32).Shrink(0).Padding(0, 8).Gap(6).Radius(6).AlignItems(ui.Center)
-	el = el.Cursor(ui.CursorPointer)
+	el := ui.Row(c.Key(tab.ID)).Height(32).Shrink(0).Padding(0, 6, 0, 10).Gap(7).Radius(7).AlignItems(ui.Center)
+	el = el.Cursor(ui.CursorPointer).Tooltip(a.tabDescription(tab))
 	if active {
-		el.Background(t.SurfacePressed)
+		el.Background(t.Background).Border(1, t.Border).Shadow(0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.08))
+		if reveal {
+			el.ScrollIntoView()
+		}
 	} else {
 		el.Background(ui.Transparent)
 	}
@@ -981,11 +1109,25 @@ func (a *App) tabButton(c *ui.Context, tab *Tab) {
 		el.Background(t.SurfaceHover)
 	}
 	el.ContextMenu(func(m *ui.Menu) {
+		if m.Item(a.pinLabel(tab)).Chosen() {
+			a.togglePin(tab)
+		}
+		if tab.Query != nil && tab.Query.filePath == "" && m.Item(a.T("rename_query")).Chosen() {
+			a.rename = &tabRename{id: tab.ID, name: tab.Title}
+		}
+		m.Separator()
 		if tab.Query != nil {
+			if m.Item(a.T("duplicate_query")).Chosen() {
+				a.duplicateQuery(tab)
+			}
+			if m.Item(a.T("snippet_save")).Chosen() {
+				a.saveQuerySnippet(tab.Query)
+			}
+			m.Separator()
 			if m.Item(a.T("tab_menu_save")).Chosen() {
 				a.saveQueryTab(tab, false)
 			}
-			if m.Item(a.T("tab_menu_save_as") + "…").Chosen() {
+			if m.Item(a.T("tab_menu_save_as")).Chosen() {
 				a.saveQueryTab(tab, true)
 			}
 			if m.Item(a.T("tab_menu_copy_sql")).Chosen() {
@@ -1021,23 +1163,36 @@ func (a *App) tabButton(c *ui.Context, tab *Tab) {
 		if m.Item(a.T("tab_menu_close")).Chosen() {
 			a.requestCloseTab(tab.ID)
 		}
+		if m.Item(a.T("close_others")).Disabled(len(a.tabs) < 2).Chosen() {
+			a.closeOthers(tab)
+		}
+		if m.Item(a.T("reopen_tab")).Disabled(len(a.closed) == 0).Chosen() {
+			a.reopenTab()
+		}
 	})
 	el.Children(func() {
-		ic := icTerminal
-		if tab.Kind == tabTable {
-			ic = icTable
-		} else if tab.Kind == tabRedisKey {
-			ic = icKey
-		} else if tab.Kind == tabMongo {
-			ic = icTable
+		if conn := a.conns[tab.connID()]; multiple && conn != nil {
+			kind := databaseKindOf(conn.cfg)
+			engineIcon(c, kind, 16)
+		} else {
+			ic := icTerminal
+			switch tab.Kind {
+			case tabTable, tabMongo:
+				ic = icTable
+			case tabRedisKey:
+				ic = icKey
+			}
+			icColor := t.TextMuted
+			if active {
+				icColor = t.Accent
+			}
+			ui.Icon(c, ic).Size(14, 14).TextColor(icColor)
 		}
-		icColor := t.TextMuted
-		if active {
-			icColor = t.Accent
-		}
-		ui.Icon(c, ic).Size(14, 14).TextColor(icColor)
 		title := tab.Title
-		if tab.Query != nil && tab.Query.ed.Buffer.Modified() {
+		if tab.Query != nil && tab.Query.tx.Active {
+			title = "[TX] " + title
+		}
+		if tab.Query != nil && tab.Query.modified() {
 			title += " •"
 		}
 		ui.Text(c, title).FontSize(12.5).FontWeight(func() int {
@@ -1046,11 +1201,13 @@ func (a *App) tabButton(c *ui.Context, tab *Tab) {
 			}
 			return 400
 		}()).SingleLine().MaxWidth(190)
-		closeBtn := ui.Button(c, "").Padding(2, 3).Radius(4).Height(20).MinWidth(20).
-			Label(a.T("close_tab")).Tooltip(a.T("close_tab"))
-		closeBtn.Children(func() {
-			ui.Icon(c, icX).Size(11, 11).TextColor(t.TextMuted)
-		})
+		if tab.pinned {
+			if quietButton(c, icPin, a.T("unpin_tab"), 20, 13).Clicked() {
+				a.togglePin(tab)
+			}
+			return
+		}
+		closeBtn := quietButton(c, icX, a.T("close_tab"), 20, 12)
 		if closeBtn.Clicked() {
 			a.requestCloseTab(tab.ID)
 			return
@@ -1062,10 +1219,7 @@ func (a *App) tabButton(c *ui.Context, tab *Tab) {
 }
 
 func (a *App) iconButton(c *ui.Context, ic *ui.SVG, label string, action func()) ui.Element {
-	btn := ui.Button(c, "").Padding(4, 6).Radius(6).Height(28).MinWidth(28).Label(label).Tooltip(label)
-	btn.Children(func() {
-		ui.Icon(c, ic).Size(15, 15).TextColor(c.Theme().TextMuted)
-	})
+	btn := quietButton(c, ic, label, 28, 16)
 	if btn.Clicked() && action != nil {
 		action()
 	}
@@ -1075,8 +1229,10 @@ func (a *App) iconButton(c *ui.Context, ic *ui.SVG, label string, action func())
 // welcome draws the empty state when no query or table tab is open.
 func (a *App) welcome(c *ui.Context) {
 	t := c.Theme()
+	paneWidth := a.paneWidth(c)
+	padding := min(float32(56), paneWidth/20)
 	ui.Scroll(c).Grow(1).FillWidth().Children(func() {
-		ui.Column(c).FillWidth().Padding(48, 56).Gap(22).Children(func() {
+		ui.Column(c).FillWidth().Padding(36, padding).Gap(24).Children(func() {
 			ui.Row(c).Gap(14).AlignItems(ui.Center).Children(func() {
 				logo := ui.Box(c).Size(52, 52).Radius(14).Shrink(0).Background(t.Accent).Center()
 				logo.Children(func() {
@@ -1096,47 +1252,49 @@ func (a *App) welcome(c *ui.Context) {
 				if primary.Clicked() {
 					a.openConnDialog("")
 				}
+				if a.selected() == nil {
+					return
+				}
 				secondary := ui.Button(c, "").Padding(8, 16).Height(34)
 				secondary.Children(func() {
 					ui.Icon(c, icTerminal).Size(14, 14)
-					ui.Text(c, a.T("welcome_new_query")).SingleLine()
+					ui.Text(c, a.newTabLabel()).SingleLine()
 				})
 				if secondary.Clicked() {
 					a.newQueryTabForSelected()
 				}
 			})
 
-			ui.Row(c).Gap(18).AlignItems(ui.Start).Children(func() {
-				// Left: getting started tips.
-				ui.Column(c).Grow(1).Basis(0).Padding(18).Gap(12).Radius(12).Background(t.Surface).Border(1, t.Border).Children(func() {
-					ui.Text(c, a.T("app.tagline")).FontSize(13).FontWeight(600)
-					for _, key := range []string{"welcome_tip_connect", "welcome_tip_run", "welcome_tip_edit", "welcome_tip_palette"} {
-						row := ui.Row(c).Gap(10).AlignItems(ui.Start)
-						row.Children(func() {
-							ui.Icon(c, icCheck).Size(15, 15).TextColor(t.Success).Shrink(0)
-							ui.Text(c, a.T(key)).FontSize(12.5).TextColor(t.TextMuted)
-						})
-					}
+			a.welcomeEngines(c, paneWidth-2*padding)
+
+			ui.Box(c).Height(1).Background(t.Border)
+			ui.Row(c).Gap(32).AlignItems(ui.Start).Children(func() {
+				ui.Column(c).Grow(1).Basis(0).Gap(10).Children(func() {
+					a.recentQueries(c)
 				})
 				// Right: shortcut reference.
-				ui.Column(c).Grow(1).Basis(0).Padding(18).Gap(10).Radius(12).Background(t.Surface).Border(1, t.Border).Children(func() {
+				ui.Column(c).Grow(1).Basis(0).Gap(10).Children(func() {
 					ui.Text(c, a.T("welcome_shortcuts_title")).FontSize(13).FontWeight(600)
 					shortcuts := [][2]string{
-						{"⌘⏎", a.T("shortcut_run")},
-						{"⌘⇧⏎", a.T("shortcut_run_current")},
-						{"⌥⇧F", a.T("shortcut_format")},
-						{"⌘T", a.T("shortcut_new_query")},
-						{"⌘⇧N", a.T("shortcut_new_connection")},
-						{"⌘⇧H", a.T("shortcut_history")},
-						{"⌘K", a.T("shortcut_palette")},
-						{"⌘R", a.T("shortcut_refresh")},
-						{"⌘W", a.T("shortcut_close_tab")},
+						{ui.ShortcutText(ui.Cmd, ui.KeyEnter), a.T("shortcut_run")},
+						{ui.ShortcutText(ui.Cmd|ui.Shift, ui.KeyEnter), a.T("shortcut_run_current")},
+						{ui.ShortcutText(ui.Alt|ui.Shift, ui.KeyF), a.T("shortcut_format")},
+						{ui.ShortcutText(ui.Cmd, ui.KeyT), a.T("shortcut_new_query")},
+						{ui.ShortcutText(ui.Cmd|ui.Shift, ui.KeyN), a.T("shortcut_new_connection")},
+						{ui.ShortcutText(ui.Cmd|ui.Shift, ui.KeyH), a.T("shortcut_history")},
+						{ui.ShortcutText(ui.Cmd, ui.KeyK), a.T("shortcut_palette")},
+						{ui.ShortcutText(ui.Cmd, ui.KeyP), a.T("quick_open")},
+						{ui.ShortcutText(ui.Cmd|ui.Shift, ui.KeyT), a.T("reopen_tab")},
+						{ui.ShortcutText(ui.Cmd, ui.KeyB), a.T("shortcut_sidebar")},
+						{ui.ShortcutText(ui.Ctrl, ui.KeyTab), a.T("shortcut_next_tab")},
+						{ui.ShortcutText(ui.Cmd, ui.KeyR), a.T("shortcut_refresh")},
+						{ui.ShortcutText(ui.Cmd, ui.KeyW), a.T("shortcut_close_tab")},
 					}
 					for _, sc := range shortcuts {
 						row := ui.Row(c).Gap(12).AlignItems(ui.Center)
 						row.Children(func() {
 							ui.Text(c, sc[0]).Font("monospace").FontSize(11.5).TextColor(t.Text).
-								Background(t.SurfacePressed).Padding(2, 7).Radius(5).MinWidth(64).TextAlign(ui.Center)
+								Background(t.Surface).Border(1, t.Border).Padding(2, 7).Radius(5).MinWidth(64).TextAlign(ui.Center)
 							ui.Text(c, sc[1]).FontSize(12.5).TextColor(t.TextMuted).Grow(1)
 						})
 					}
@@ -1157,13 +1315,33 @@ func (a *App) commandPalette(c *ui.Context) {
 	a.palette.Height = 340
 	qt := a.activeQuery()
 	tt := a.activeTableTab()
+	grid := a.activeGrid()
+	newTab := command.Item{ID: "new-query", Title: a.newTabLabel(), Keywords: "sql editor tab", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyT}}
+	switch conn := a.newTabConnection(); {
+	case conn == nil:
+		newTab.Title = a.T("new_query_tab")
+		newTab.Disabled = true
+	case conn.isRedis():
+		newTab.Keywords = "redis cli command console tab"
+	case conn.isMongo():
+		newTab.Keywords = "mongodb collections documents"
+	}
 	items := []command.Item{
-		{ID: "new-query", Title: a.T("cmd_new_query"), Keywords: "sql editor tab", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyT}, Disabled: a.selected() != nil && a.selected().isMongo()},
-		{ID: "redis-console", Title: a.T("cmd_redis_console"), Keywords: "redis cli command console", Disabled: a.selected() == nil || !a.selected().isRedis()},
+		newTab,
+		{ID: "new-conn", Title: a.T("cmd_new_connection"), Keywords: "sqlite mysql postgres server", Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyN}},
+		{ID: "quick", Title: a.T("quick_open"), Keywords: "find table column connection snippet", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyP}},
+		{ID: "reopen", Title: a.T("reopen_tab"), Keywords: "restore closed", Disabled: len(a.closed) == 0, Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyT}},
+		{ID: "pin", Title: a.pinLabel(a.activeTabRef()), Keywords: "pin", Disabled: a.activeTab == ""},
+		{ID: "close-others", Title: a.T("close_others"), Disabled: len(a.tabs) < 2 || a.activeTab == ""},
+		{ID: "library", Title: a.T("sql_library"), Keywords: "saved favorites snippets", Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyL}},
+		{ID: "snippet", Title: a.T("snippet_save"), Keywords: "bookmark favorite", Disabled: qt == nil},
+		{ID: "duplicate", Title: a.T("duplicate_query"), Keywords: "clone tab", Disabled: qt == nil},
+		{ID: "filter", Title: a.T("visual_filter"), Keywords: "where condition", Disabled: tt == nil},
+		{ID: "compare", Title: a.T("compare_results"), Keywords: "diff rows", Disabled: qt == nil || qt.running || qt.resultIdx < 0},
+		{ID: "inspect", Title: a.T("inspect_row"), Keywords: "detail record", Disabled: grid == nil || grid.res == nil || len(grid.res.Rows) == 0},
 		{ID: "open-sql", Title: a.T("cmd_open_sql"), Keywords: "file open script", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyO}},
 		{ID: "save-sql", Title: a.T("cmd_save_sql"), Keywords: "file write script", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyS}, Disabled: qt == nil},
 		{ID: "save-sql-as", Title: a.T("cmd_save_sql_as"), Keywords: "file write script", Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyS}, Disabled: qt == nil},
-		{ID: "new-conn", Title: a.T("cmd_new_connection"), Keywords: "sqlite mysql postgres server", Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyN}},
 		{ID: "run", Title: a.T("cmd_run"), Keywords: "execute sql", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyEnter}, Disabled: qt == nil},
 		{ID: "run-current", Title: a.T("cmd_run_current"), Keywords: "execute statement cursor sql", Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyEnter}, Disabled: qt == nil},
 		{ID: "format-sql", Title: a.T("cmd_format"), Keywords: "format pretty beautify indent sql", Shortcut: command.Shortcut{Mods: ui.Alt | ui.Shift, Key: ui.KeyF}, Disabled: qt == nil},
@@ -1178,15 +1356,45 @@ func (a *App) commandPalette(c *ui.Context) {
 		{ID: "export-table-csv", Title: a.T("cmd_export_table_csv"), Keywords: "download save csv table", Disabled: tt == nil},
 		{ID: "export-table-json", Title: a.T("cmd_export_table_json"), Keywords: "download save json table", Disabled: tt == nil},
 		{ID: "import-csv", Title: a.T("cmd_import_csv"), Keywords: "upload load csv table", Disabled: !a.canImportActiveTable()},
+		{ID: "sidebar", Title: a.sidebarAction(), Keywords: "sidebar panel connections", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyB}},
+	}
+	if a.palette.Open {
+		for _, tab := range a.tabs {
+			items = append(items, command.Item{ID: "tab/" + tab.ID, Title: a.Tf("switch_tab", a.tabDescription(tab)), Keywords: "switch tab"})
+		}
 	}
 	if id, chosen := command.Palette(c, &a.palette, items); chosen {
+		if tabID, ok := strings.CutPrefix(id, "tab/"); ok {
+			a.activateTab(tabID)
+			return
+		}
 		switch id {
+		case "quick":
+			a.showQuickOpen()
+		case "reopen":
+			a.reopenTab()
+		case "pin":
+			a.togglePin(a.activeTabRef())
+		case "close-others":
+			a.closeOthers(a.activeTabRef())
+		case "library":
+			a.library = &sqlLibrary{}
+		case "snippet":
+			a.saveQuerySnippet(qt)
+		case "duplicate":
+			a.duplicateQuery(a.activeTabRef())
+		case "filter":
+			a.openVisualFilter(tt, nil)
+		case "compare":
+			a.openComparison(a.activeTabRef())
+		case "inspect":
+			if g := a.activeGrid(); g != nil {
+				a.inspectRow(g, max(0, g.row))
+			}
+		case "sidebar":
+			a.toggleSidebar()
 		case "new-query":
 			a.newQueryTabForSelected()
-		case "redis-console":
-			if a.selected() != nil && a.selected().isRedis() {
-				a.newRedisConsoleTab(a.selectedConn)
-			}
 		case "open-sql":
 			a.promptOpenSQLFile()
 		case "save-sql":
@@ -1211,6 +1419,9 @@ func (a *App) commandPalette(c *ui.Context) {
 			}
 		case "reconnect":
 			if conn := a.selected(); conn != nil {
+				if a.protectedWork(conn.cfg.ID) {
+					return
+				}
 				a.disconnect(conn)
 				a.connect(conn)
 			}
@@ -1291,8 +1502,10 @@ func formatDuration(d time.Duration) string {
 	return fmt.Sprintf("%.2f s", d.Seconds())
 }
 
-// pluralRows formats a row count with the localized message key.
 func (a *App) rowsLabel(n int) string {
+	if n == 1 {
+		return a.T("result_one_row")
+	}
 	return a.Tf("result_rows", n)
 }
 

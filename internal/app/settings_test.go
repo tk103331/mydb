@@ -18,7 +18,7 @@ func TestSettingsDialogAndPersistence(t *testing.T) {
 		t.Fatalf("defaults: pageSize=%d theme=%q skip=%v", a.defaultPageSize, a.themePref, a.skipDestructive)
 	}
 
-	// Open from the status bar gear button.
+	// Open from the title bar gear button.
 	if err := tt.Click("Settings"); err != nil {
 		t.Fatalf("click Settings: %v (%v)", err, tt.Texts())
 	}

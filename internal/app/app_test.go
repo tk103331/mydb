@@ -204,6 +204,23 @@ func TestNewQueryRunAndResults(t *testing.T) {
 	saveShot(t, "05-query-error", a.view, 1360, 860)
 }
 
+func applyStaged(t *testing.T, a *App, tab *Tab) {
+	t.Helper()
+	a.openChangePreview(tab)
+	if a.changePreview == nil {
+		t.Fatal("change preview not opened")
+	}
+	a.applyChanges(a.changePreview)
+	if tab.Table.pending() != 0 || a.changePreview != nil {
+		t.Fatalf("staged changes not applied: %s", func() string {
+			if a.changePreview != nil {
+				return a.changePreview.err
+			}
+			return ""
+		}())
+	}
+}
+
 func TestTableDataEditFlow(t *testing.T) {
 	a, _ := newTestApp(t, true)
 	tt := ui.NewTester(a.view, 1360, 860)
@@ -231,6 +248,7 @@ func TestTableDataEditFlow(t *testing.T) {
 	if a.cellEdit != nil {
 		t.Fatalf("cell edit should have closed: %s", a.cellEdit.errMsg)
 	}
+	applyStaged(t, a, tab)
 	if tab.Table.rows == nil || len(tab.Table.rows.Rows) != 5 {
 		t.Fatal("table did not reload")
 	}
@@ -254,6 +272,7 @@ func TestTableDataEditFlow(t *testing.T) {
 	if a.rowAdd != nil {
 		t.Fatalf("row add should have closed: %s", a.rowAdd.errMsg)
 	}
+	applyStaged(t, a, tab)
 	got, err = conn.sess.Query(context.Background(), "SELECT COUNT(*) FROM users")
 	if err != nil || got.Rows[0][0].Text != "6" {
 		t.Fatalf("count after insert = %+v, %v", got, err)
@@ -267,12 +286,10 @@ func TestTableDataEditFlow(t *testing.T) {
 	tt.Frame()
 	a.askDeleteRows(tab)
 	tt.Frame()
-	if a.confirm == nil {
-		t.Fatal("delete confirmation not opened")
+	if tab.Table.pending() == 0 {
+		t.Fatal("delete was not staged")
 	}
-	saveShot(t, "09-delete-confirm", a.view, 1360, 860)
-	a.confirm.OnConfirm()
-	a.confirm = nil
+	applyStaged(t, a, tab)
 	tt.Frame()
 	got, err = conn.sess.Query(context.Background(), "SELECT COUNT(*) FROM users")
 	if err != nil || got.Rows[0][0].Text != "5" {

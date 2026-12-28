@@ -5,10 +5,157 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+
+	"mydb/internal/store"
 )
+
+func TestDraftTimerAndFileConflict(t *testing.T) {
+	a, _ := newTestApp(t, true)
+	path := filepath.Join(t.TempDir(), "analysis.sql")
+	write := func(s string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(s), 0640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(s string) {
+		t.Helper()
+		if got, err := os.ReadFile(path); err != nil || string(got) != s {
+			t.Fatalf("disk %q %v", got, err)
+		}
+	}
+	const original = "SELECT 1;\r\nSELECT 2;\n"
+	const draft = "-- 本地\r\nSELECT 1;\r\nSELECT 2;\n"
+	write(original)
+	tab := a.openSQLContent(path, original)
+	tt := ui.NewTester(a.view, 1040, 640)
+	tt.Frame()
+	tab.Query.ed.Buffer.Set("SELECT 3")
+	tt.Frame()
+	tt.Advance(900 * time.Millisecond)
+	tab.Query.ed.Buffer.Set(draft)
+	tab.Query.ed.Select(3, 3)
+	tt.Frame()
+	tt.Advance(500 * time.Millisecond)
+	if a.store.Session().Tabs[0].SQL != original {
+		t.Fatal("saved before typing stopped")
+	}
+	tt.Advance(time.Second)
+	tt.Frame()
+	if s := a.store.Session().Tabs[0]; s.SQL != draft || s.Cursor != 3 || s.FileDigest != sqlDigest(original) {
+		t.Fatalf("draft not saved: %+v", s)
+	}
+	check(original)
+	write("SELECT 4")
+	b, err := New(Options{Dir: a.dir, Secrets: store.NewMemorySecrets(), Async: func(f func()) { f() }, Post: func(f func()) { f() }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.lang = "en"
+	q := b.activeQuery()
+	if sqlFileText(q.ed.Buffer) != draft || q.ed.Cursor() != 3 || !q.modified() {
+		t.Fatal("draft lost on restart")
+	}
+	bt := ui.NewTester(b.view, 1040, 640)
+	bt.Frame()
+	b.requestCloseTab(b.activeTab)
+	bt.Frame()
+	clickControl(t, bt, "Save and Close")
+	if b.confirm == nil || b.confirm.Title != b.T("file_conflict") {
+		t.Fatal("missing conflict dialog")
+	}
+	check("SELECT 4")
+	clickControl(t, bt, "Cancel")
+	if b.activeQuery() != q || !q.modified() {
+		t.Fatal("cancel discarded draft")
+	}
+	b.saveQuery(b.activeTabRef(), false, true)
+	bt.Frame()
+	write("SELECT 5")
+	clickControl(t, bt, "Overwrite")
+	check("SELECT 5")
+	if b.confirm == nil {
+		t.Fatal("second external edit went undetected")
+	}
+	clickControl(t, bt, "Overwrite")
+	check(draft)
+	if b.activeTab != "" || len(b.store.Session().Tabs) != 0 {
+		t.Fatal("saved tab still open")
+	}
+	write("SELECT 6")
+	b.reopenTab()
+	if q := b.activeQuery(); q.modified() || q.ed.Buffer.String() != "SELECT 6" {
+		t.Fatal("reopened clean tab did not read disk")
+	}
+}
+
+func TestSaveDialogAndEditsDuringSave(t *testing.T) {
+	a, _ := newTestApp(t, true)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "draft.sql")
+	if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tab := a.openSQLContent(path, "original")
+	q := tab.Query
+	q.ed.Buffer.Set("saved")
+	q.saving = true
+	a.finishSaveDialog(tab.ID, "", true, nil)
+	if q.saving || !q.modified() || a.activeTabRef() != tab {
+		t.Fatal("cancelled save closed tab")
+	}
+	var finish func()
+	a.postFn = func(f func()) { finish = f }
+	a.saveQuery(tab, false, true)
+	a.requestCloseTab(tab.ID)
+	if !q.saving || a.confirm != nil || a.findTab(tab.ID) == nil {
+		t.Fatal("close during save not blocked")
+	}
+	q.ed.Buffer.Set("original")
+	finish()
+	if q.saving || !q.modified() || a.activeTabRef() != tab {
+		t.Fatal("new edits lost during save")
+	}
+	if data, _ := os.ReadFile(path); string(data) != "saved" {
+		t.Fatal(string(data))
+	}
+	a.postFn = func(f func()) { f() }
+	q.ed.Buffer.Set("saved")
+	if q.modified() {
+		t.Fatal("undo to saved content should be clean")
+	}
+	q.ed.Buffer.Set("")
+	a.requestCloseTab(tab.ID)
+	if a.confirm == nil {
+		t.Fatal("empty file edit skipped confirmation")
+	}
+	a.confirm = nil
+	a.writeSQL(tab, dir, true, "")
+	if q.saving || !q.modified() || a.activeTabRef() != tab || q.filePath != path {
+		t.Fatal("failed write lost draft")
+	}
+	second := a.newQueryTab(a.selectedConn)
+	second.Query.ed.Buffer.Set("other")
+	a.writeQueryTab(second, path)
+	if second.Query.filePath != "" || !second.Query.modified() {
+		t.Fatal("overwrote an open tab")
+	}
+	other := filepath.Join(dir, "other.sql")
+	if err := os.WriteFile(other, []byte("other on disk"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a.finishSaveDialog(second.ID, strings.TrimSuffix(other, ".sql"), true, nil)
+	if a.confirm == nil || a.confirm.Title != a.T("file_conflict") {
+		t.Fatal("Save As overwrote existing file")
+	}
+	if files, _ := os.ReadDir(dir); len(files) != 2 {
+		t.Fatal("staging file leaked")
+	}
+}
 
 func TestSQLFileOpenSaveAndDirtyClose(t *testing.T) {
 	a, _ := newTestApp(t, true)
@@ -87,7 +234,7 @@ func TestSQLFileOpenSaveAndDirtyClose(t *testing.T) {
 	if a.findTab(tab.ID) == nil {
 		t.Fatal("tab closed before confirmation")
 	}
-	if !tt.HasText("Close “renamed.sql” without saving?") {
+	if !tt.HasText("Save changes to “renamed.sql”?") {
 		t.Fatalf("confirm text missing: %v", tt.Texts())
 	}
 	saveTesterShot(t, "31-close-dirty-tab", tt)

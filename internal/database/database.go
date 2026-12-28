@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -430,11 +431,14 @@ func DSN(cfg Config) (driver, dsn string, err error) {
 
 // Session is a live connection to one database server or file.
 type Session struct {
-	cfg  Config
-	kind Kind
-	db   *sql.DB
-	mu   sync.Mutex // serializes writes on SQLite, whose single file likes one writer
+	memoryDSN string
+	cfg       Config
+	kind      Kind
+	db        *sql.DB
+	mu        sync.Mutex // serializes writes on SQLite, whose single file likes one writer
 }
+
+var memoryID atomic.Uint64
 
 // Open connects to cfg and verifies the connection with a ping.
 func Open(ctx context.Context, cfg Config) (*Session, error) {
@@ -450,6 +454,11 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 	driver, dsn, err := DSN(cfg)
 	if err != nil {
 		return nil, err
+	}
+	memoryDSN := ""
+	if cfg.Kind == SQLite && cfg.File == ":memory:" {
+		dsn = fmt.Sprintf("file:mydb_%d?mode=memory&cache=shared&_pragma=busy_timeout(5000)", memoryID.Add(1))
+		memoryDSN = dsn
 	}
 	db, err := sql.Open(driver, dsn)
 	if err != nil {
@@ -470,7 +479,7 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 		_ = db.Close()
 		return nil, connectionError(cfg, err)
 	}
-	return &Session{cfg: cfg, kind: cfg.Kind, db: db}, nil
+	return &Session{cfg: cfg, kind: cfg.Kind, db: db, memoryDSN: memoryDSN}, nil
 }
 
 // connectionError adds a hint to common network failures, keeping the

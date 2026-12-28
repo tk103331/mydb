@@ -35,15 +35,18 @@ type Index struct {
 
 // Table describes a table or view and its columns.
 type Table struct {
-	Namespace  string
-	Name       string
-	IsView     bool
-	Columns    []Column
-	PrimaryKey []string
-	Indexes    []Index
-	DDL        string
-	RowCount   int64 // server's estimate, 0 when unknown
-	Comment    string
+	Namespace      string
+	Name           string
+	IsView         bool
+	Columns        []Column
+	PrimaryKey     []string
+	PrimaryKeyName string
+	Indexes        []Index
+	ForeignKeys    []ForeignKey
+	Checks         []CheckConstraint
+	DDL            string
+	RowCount       int64 // server's estimate, 0 when unknown
+	Comment        string
 }
 
 // Namespace is a database (MySQL, SQLite) or schema (PostgreSQL).
@@ -85,25 +88,32 @@ func FindTable(nss []Namespace, namespace, name string) *Table {
 // Inspect reads the schema of the session's database: namespaces, their
 // tables and views, columns, primary keys and indexes.
 func (s *Session) Inspect(ctx context.Context) ([]Namespace, error) {
+	var nss []Namespace
+	var err error
 	switch s.kind {
 	case SQLite:
-		return s.inspectSQLite(ctx)
+		nss, err = s.inspectSQLite(ctx)
 	case MySQL, MariaDB:
-		return s.inspectMySQL(ctx)
+		nss, err = s.inspectMySQL(ctx)
 	case Postgres:
-		return s.inspectPostgres(ctx)
+		nss, err = s.inspectPostgres(ctx)
 	case CockroachDB:
-		return s.inspectCockroach(ctx)
+		nss, err = s.inspectCockroach(ctx)
 	case SQLServer:
-		return s.inspectSQLServer(ctx)
+		nss, err = s.inspectSQLServer(ctx)
 	case Oracle:
-		return s.inspectOracle(ctx)
+		nss, err = s.inspectOracle(ctx)
 	case TiDB:
-		return s.inspectMySQL(ctx)
+		nss, err = s.inspectMySQL(ctx)
 	case ClickHouse:
-		return s.inspectClickHouse(ctx)
+		nss, err = s.inspectClickHouse(ctx)
+	default:
+		return nil, fmt.Errorf("unsupported database kind %q", s.kind)
 	}
-	return nil, fmt.Errorf("unsupported database kind %q", s.kind)
+	if err == nil {
+		s.attachConstraints(ctx, nss)
+	}
+	return nss, err
 }
 
 func (s *Session) inspectSQLite(ctx context.Context) ([]Namespace, error) {

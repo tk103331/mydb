@@ -1,6 +1,8 @@
 package app
 
 import (
+	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -24,12 +26,11 @@ func (a *App) tableView(c *ui.Context, tab *Tab) {
 	}
 
 	readOnlyKind := conn != nil && databaseKindOf(conn.cfg) == database.ClickHouse
-	canInsert := conn != nil && conn.sess != nil && meta != nil && !meta.IsView && !readOnlyKind
-	editable := a.tableEditable(conn, meta, tt)
+	canInsert := conn != nil && conn.sess != nil && meta != nil && !meta.IsView && !readOnlyKind && !conn.cfg.ReadOnly && !tt.applying
+	editable := !tt.loading && !tt.applying && !(conn != nil && conn.cfg.ReadOnly) && a.tableEditable(conn, meta, tt)
 
-	bar := ui.Row(c).Height(42).Shrink(0).Padding(0, 10).Gap(8).AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).BorderColor(t.Border)
-	bar.Children(func() {
+	width := a.paneWidth(c)
+	workspaceToolbar(c, tab.Title, func() {
 		sub := tt.subview
 		ui.Segmented(c, &sub, a.T("tab_data"), a.T("tab_structure"))
 		if sub != tt.subview {
@@ -38,30 +39,50 @@ func (a *App) tableView(c *ui.Context, tab *Tab) {
 				a.loadDDL(tab)
 			}
 		}
-		if !isReadOnlyConn(conn) {
-			ui.Text(c, qualifiedName).FontSize(12).TextColor(t.TextMuted).SingleLine()
+		if !isReadOnlyConn(conn) && (width > 880 || tt.subview != 0) {
+			ui.Text(c, qualifiedName).MaxWidth(160).FontSize(12).TextColor(t.TextMuted).SingleLine().Tooltip(qualifiedName)
 		}
 		ui.Spacer(c)
 		if tt.subview == 0 {
-			filterEl := ui.TextInput(c, &tt.filter).Placeholder(a.T("filter_placeholder")).Label(a.T("filter_label")).Width(220).Height(28)
+			if tt.pending() > 0 {
+				ui.Text(c, a.Tf("pending_count", tt.pending())).FontSize(11.5).FontWeight(650).TextColor(t.Warning).Background(t.Warning.Alpha(0.14)).Padding(3, 7).Radius(5).SingleLine()
+				if ui.Button(c, a.T("preview_changes")).Padding(3, 8).Height(28).FontSize(12).Disabled(tt.applying).Clicked() {
+					a.openChangePreview(tab)
+				}
+				if ui.Button(c, a.T("discard_changes")).Padding(3, 8).Height(28).FontSize(12).Disabled(tt.applying).Clicked() {
+					a.discardChanges(tab)
+				}
+			}
+			filterEl := ui.TextInput(c, &tt.filter).Placeholder(a.T("filter_placeholder")).Label(a.T("filter_label")).Width(min(240, width/4)).Height(28)
 			filterEl.Tooltip(a.T("filter_placeholder"))
 			if filterEl.Submitted() {
 				a.applyFilter(tab)
 			}
-			if tt.filter != "" {
+			rules := len(tt.visual.Conditions)
+			if rules > 0 {
+				a.toolbarButton(c, icFilter, strconv.Itoa(rules), true, func() { a.openVisualFilter(tab, nil) }).Tooltip(a.T("visual_filter")).Label(a.T("visual_filter"))
+			} else {
+				a.iconButton(c, icFilter, a.T("visual_filter"), func() { a.openVisualFilter(tab, nil) }).Tooltip(a.T("visual_filter"))
+			}
+			if tt.filter != "" || tt.appliedFilter != "" || rules > 0 {
 				a.iconButton(c, icX, a.T("clear_filter"), func() {
 					tt.filter = ""
+					tt.visual = database.Filter{}
 					a.applyFilter(tab)
 				}).Tooltip(a.T("clear_filter"))
 			}
-			if tt.loading {
+			if tt.loading || tt.applying {
 				ui.Spinner(c).Size(14, 14).Label(a.T("table_loading"))
 			}
 			a.iconButton(c, icRefresh, a.T("refresh"), func() {
+				if tt.pending() > 0 {
+					a.notify(a.T("pending_changes_block"))
+					return
+				}
 				a.reloadTable(tab, false)
-			}).Tooltip(a.T("refresh") + "  ⌘R")
+			}).Tooltip(a.T("refresh") + "  " + ui.ShortcutText(ui.Cmd, ui.KeyR))
 			selCount := len(tt.grid.selectedRows())
-			if selCount > 0 && tt.rows != nil && len(tt.rows.Rows) > 0 {
+			if width > 940 && selCount > 0 && tt.rows != nil && len(tt.rows.Rows) > 0 {
 				ui.Text(c, a.Tf("rows_selected", selCount)).FontSize(11.5).TextColor(t.TextMuted).SingleLine()
 			}
 			ui.MenuButton(c, a.T("more"), func(m *ui.Menu) {
@@ -110,11 +131,11 @@ func (a *App) tableView(c *ui.Context, tab *Tab) {
 			a.iconButton(c, icRefresh, a.T("refresh"), func() {
 				tt.ddlFor = ""
 				a.loadDDL(tab)
-			}).Tooltip(a.T("refresh") + "  ⌘R")
+			}).Tooltip(a.T("refresh") + "  " + ui.ShortcutText(ui.Cmd, ui.KeyR))
 		}
 	})
 
-	if tt.subview == 1 {
+	if tt.subview == 1 && meta != nil && !tt.waitingSchema {
 		a.structureView(c, tab, conn, meta)
 		return
 	}
@@ -133,9 +154,9 @@ func (a *App) tableView(c *ui.Context, tab *Tab) {
 			if ui.Button(c, a.T("retry")).Clicked() {
 				if conn := a.conns[tt.connID]; conn != nil && (conn.status == ConnIdle || conn.status == ConnError) {
 					a.connect(conn)
-				} else {
+				} else if conn != nil && conn.sess != nil {
+					tt.waitForSchema()
 					a.loadSchema(conn)
-					a.reloadTable(tab, false)
 				}
 			}
 		})
@@ -144,13 +165,17 @@ func (a *App) tableView(c *ui.Context, tab *Tab) {
 
 	// Data grid.
 	emptyText := a.T("no_rows")
-	if strings.TrimSpace(tt.appliedFilter) != "" {
+	if strings.TrimSpace(tt.appliedFilter) != "" || len(tt.visual.Conditions) > 0 {
 		emptyText = a.T("no_filter_rows")
 	}
 	opts := gridOpts{
 		editable:  editable,
 		emptyText: emptyText,
+		cellState: tt.cellState,
 		sortable:  true,
+		onPaste:   func(row, col int, text string) { a.stageClipboard(tab, row, col, text) },
+		bulkEdit:  func(rows []int, col int) { a.openBulkCellEdit(tab, rows, col) },
+		onFilter:  func(rule database.Condition) { a.openVisualFilter(tab, &rule) },
 		onSort: func(so ui.SortOrder) {
 			name := tt.grid.columnName(so.Column)
 			if name == "" {
@@ -159,7 +184,7 @@ func (a *App) tableView(c *ui.Context, tab *Tab) {
 			tt.sortCol = name
 			tt.sortDesc = so.Descending
 			tt.page = 0
-			a.reloadTable(tab, false)
+			a.loadPage(tab)
 		},
 	}
 	if editable {
@@ -177,7 +202,7 @@ func (a *App) tableView(c *ui.Context, tab *Tab) {
 	}
 	ui.Column(c).Grow(1).FillWidth().Children(func() {
 		a.gridView(c, &tt.grid, opts).Grow(1)
-		a.paginationBar(c, tab, conn, meta, editable, canInsert)
+		a.paginationBar(c, tab, conn, meta)
 	})
 }
 
@@ -185,7 +210,7 @@ func (a *App) tableView(c *ui.Context, tab *Tab) {
 // the connection is live, the object is a table, it has a primary key, and
 // the key columns are in the loaded rows.
 func (a *App) tableEditable(conn *Conn, meta *database.Table, tt *TableTab) bool {
-	if conn == nil || conn.sess == nil || meta == nil || meta.IsView || len(meta.PrimaryKey) == 0 {
+	if conn == nil || conn.sess == nil || meta == nil || meta.IsView || len(meta.PrimaryKey) == 0 || conn.cfg.ReadOnly {
 		return false
 	}
 	if databaseKindOf(conn.cfg) == database.ClickHouse {
@@ -216,11 +241,36 @@ func (a *App) importAllowed(conn *Conn, meta *database.Table) bool {
 	return conn != nil && conn.sess != nil && meta != nil && !meta.IsView && databaseKindOf(conn.cfg) != database.ClickHouse
 }
 
+func (tt *TableTab) lastPage() int {
+	if !tt.totalKnown || tt.total <= 0 {
+		return 0
+	}
+	return int((tt.total - 1) / int64(tt.pageSize))
+}
+
+func (a *App) jumpPage(tab *Tab, input string) {
+	tt := tab.Table
+	if tt.loading {
+		return
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(input))
+	tt.pageInput = strconv.Itoa(tt.page + 1)
+	if err != nil || n < 1 || n > math.MaxInt/tt.pageSize || (tt.totalKnown && n-1 > tt.lastPage()) {
+		a.notify(a.T("page_invalid"))
+		return
+	}
+	if n-1 != tt.page {
+		tt.page = n - 1
+		a.loadPage(tab)
+	}
+}
+
 // paginationBar shows row range, page controls and page size.
-func (a *App) paginationBar(c *ui.Context, tab *Tab, conn *Conn, meta *database.Table, editable, canInsert bool) {
+func (a *App) paginationBar(c *ui.Context, tab *Tab, conn *Conn, meta *database.Table) {
 	tt := tab.Table
 	t := c.Theme()
-	bar := ui.Row(c).Height(36).Shrink(0).Padding(0, 10).Gap(8).AlignItems(ui.Center).
+	width := a.paneWidth(c)
+	bar := ui.Row(c).Height(38).Shrink(0).Padding(0, 10).Gap(5).AlignItems(ui.Center).
 		BorderWidth(1, 0, 0, 0).BorderColor(t.Border)
 	bar.Children(func() {
 		hint := ""
@@ -234,20 +284,24 @@ func (a *App) paginationBar(c *ui.Context, tab *Tab, conn *Conn, meta *database.
 			hint = a.T("readonly_no_pk")
 		}
 		if hint != "" {
-			ui.Icon(c, icInfo).Size(13, 13).TextColor(t.TextMuted)
-			ui.Text(c, hint).FontSize(11.5).TextColor(t.TextMuted).SingleLine()
+			ui.Icon(c, icInfo).Size(13, 13).TextColor(t.TextMuted).Tooltip(hint)
+			if width > 820 {
+				ui.Text(c, hint).MaxWidth(width - 610).FontSize(11.5).TextColor(t.TextMuted).SingleLine().Tooltip(hint)
+			}
 		}
 		ui.Spacer(c)
 
 		// Page size chooser.
-		ui.Text(c, a.T("page_size")).FontSize(11.5).TextColor(t.TextMuted).SingleLine()
+		if width > 680 {
+			ui.Text(c, a.T("page_size")).FontSize(11.5).TextColor(t.TextMuted).SingleLine()
+		}
 		sizeBefore := tt.pageSizeStr
-		ui.Select(c, &tt.pageSizeStr, []string{"50", "100", "200", "500", "1000"}).Label(a.T("page_size")).Height(26).FontSize(12)
+		ui.Select(c, &tt.pageSizeStr, []string{"50", "100", "200", "500", "1000"}).Label(a.T("page_size")).Tooltip(a.T("page_size")).Disabled(tt.loading).Width(84).Height(26).FontSize(12)
 		if tt.pageSizeStr != sizeBefore {
 			if n, err := strconv.Atoi(tt.pageSizeStr); err == nil && n > 0 {
+				tt.page = tt.page * tt.pageSize / n
 				tt.pageSize = n
-				tt.page = 0
-				a.reloadTable(tab, false)
+				a.loadPage(tab)
 			}
 		}
 
@@ -255,8 +309,8 @@ func (a *App) paginationBar(c *ui.Context, tab *Tab, conn *Conn, meta *database.
 		if tt.rows != nil {
 			rowsLen = len(tt.rows.Rows)
 		}
-		start := tt.page*tt.pageSize + 1
-		end := tt.page*tt.pageSize + rowsLen
+		start := tt.grid.first
+		end := start - 1 + rowsLen
 		if rowsLen == 0 {
 			start = 0
 			end = 0
@@ -265,23 +319,29 @@ func (a *App) paginationBar(c *ui.Context, tab *Tab, conn *Conn, meta *database.
 		if tt.totalKnown {
 			info = a.Tf("page_info", start, end, total)
 		}
-		prev := ui.Button(c, "").Padding(3, 8).Height(26).Label(a.T("prev_page")).Disabled(tt.page <= 0 || tt.loading)
-		prev.Children(func() { ui.Text(c, "‹").FontSize(15).TextColor(t.TextMuted) })
-		if prev.Clicked() && tt.page > 0 {
-			tt.page--
-			a.reloadTable(tab, false)
+		ui.Text(c, info).Padding(0, 5).FontSize(11.5).TextColor(t.TextMuted).SingleLine().Tooltip(info)
+		if tt.cancelCount != nil {
+			ui.Spinner(c).Size(12, 12).Label(a.T("count_pending")).Tooltip(a.T("count_pending"))
+		} else if !tt.totalKnown && !tt.loading {
+			ui.Icon(c, icInfo).Size(13, 13).TextColor(t.TextMuted).Tooltip(a.T("count_failed"))
 		}
-		ui.Text(c, info).FontSize(11.5).TextColor(t.TextMuted).SingleLine()
-		hasNext := rowsLen >= tt.pageSize
+		button := func(label, glyph string, page int, enabled bool) {
+			b := ui.Button(c, glyph).Padding(0).Size(27, 26).FontSize(16).Label(a.T(label)).Tooltip(a.T(label)).Disabled(!enabled || tt.loading)
+			if b.Clicked() && enabled {
+				a.jumpPage(tab, strconv.Itoa(page+1))
+			}
+		}
+		button("first_page", "«", 0, tt.page > 0)
+		button("prev_page", "‹", tt.page-1, tt.page > 0)
+		page := ui.TextInput(c, &tt.pageInput).Label(a.T("page_number")).Tooltip(a.T("page_jump")).Width(62).Height(26).FontSize(12).Disabled(tt.loading)
+		if page.Submitted() {
+			a.jumpPage(tab, tt.pageInput)
+		}
 		if tt.totalKnown {
-			hasNext = (tt.page+1)*tt.pageSize < int(total)
+			ui.Text(c, "/ "+strconv.Itoa(tt.lastPage()+1)).SingleLine().FontSize(12).TextColor(t.TextMuted)
 		}
-		next := ui.Button(c, "").Padding(3, 8).Height(26).Label(a.T("next_page")).Disabled(!hasNext || tt.loading)
-		next.Children(func() { ui.Text(c, "›").FontSize(15).TextColor(t.TextMuted) })
-		if next.Clicked() && hasNext {
-			tt.page++
-			a.reloadTable(tab, false)
-		}
+		button("next_page", "›", tt.page+1, tt.hasNext)
+		button("last_page", "»", tt.lastPage(), tt.totalKnown && tt.page < tt.lastPage())
 	})
 }
 
@@ -339,6 +399,9 @@ func (a *App) structureView(c *ui.Context, tab *Tab, conn *Conn, meta *database.
 					row := ui.Row(c).Padding(7, 12).Gap(8).AlignItems(ui.Center).BorderWidth(1, 0, 0, 0).BorderColor(t.Border)
 					colName := col.Name
 					row.ContextMenu(func(m *ui.Menu) {
+						if m.Item(a.T("alter_column_menu") + "…").Disabled(!canOps || databaseKindOf(conn.cfg) == database.SQLite).Chosen() {
+							a.openAlterColumn(tab, col)
+						}
 						if m.Item(a.T("tableop_rename_column") + "…").Disabled(!canOps).Chosen() {
 							a.openRenameColumn(tab, colName)
 						}
@@ -429,6 +492,65 @@ func (a *App) structureView(c *ui.Context, tab *Tab, conn *Conn, meta *database.
 					})
 				}
 			})
+		})
+
+		// Primary key.
+		ui.Column(c).Gap(8).Children(func() {
+			sectionTitleExtra(icKey, a.T("primary_key"), strings.Join(meta.PrimaryKey, ", "), func() {
+				if len(meta.PrimaryKey) == 0 {
+					a.smallButton(c, icPlus, a.T("add_pk"), false, !canIndex || databaseKindOf(conn.cfg) == database.SQLite, func() { a.openAddConstraint(tab, "pk") })
+				} else if canIndex && databaseKindOf(conn.cfg) != database.SQLite {
+					a.smallButton(c, icTrash, a.T("drop_pk"), false, false, func() { a.askDropPrimaryKey(tab) })
+				}
+			})
+			if len(meta.PrimaryKey) == 0 {
+				ui.Text(c, a.T("no_primary_key")).FontSize(12.5).TextColor(t.TextMuted)
+			}
+		})
+
+		// Foreign keys and checks.
+		ui.Column(c).Gap(8).Children(func() {
+			sectionTitleExtra(icKey, a.T("foreign_keys"), fmt.Sprint(len(meta.ForeignKeys)), func() {
+				a.smallButton(c, icPlus, a.T("add_fk"), false, !canIndex || databaseKindOf(conn.cfg) == database.SQLite, func() { a.openAddConstraint(tab, "fk") })
+			})
+			if len(meta.ForeignKeys) == 0 {
+				ui.Text(c, a.T("no_foreign_keys")).FontSize(12.5).TextColor(t.TextMuted)
+			} else {
+				for _, fk := range meta.ForeignKeys {
+					fk := fk
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(7, 10).Radius(7).Background(t.Surface).Children(func() {
+						ui.Text(c, strings.Join(fk.Columns, ", ")).FontSize(12).Width(140).SingleLine()
+						ui.Text(c, "→ "+fk.RefTable+" ("+strings.Join(fk.RefColumns, ", ")+")").FontSize(12).TextColor(t.TextMuted).Grow(1).SingleLine().Tooltip(fk.Name)
+						if fk.Name != "" {
+							if ui.Button(c, a.T("delete")).Padding(2, 7).Height(24).FontSize(11).Disabled(!canIndex || databaseKindOf(conn.cfg) == database.SQLite).Clicked() {
+								a.askDropConstraint(tab, fk.Name)
+							}
+						}
+					})
+				}
+			}
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, a.T("check_constraints")).FontSize(13).FontWeight(650)
+				ui.Textf(c, "%d", len(meta.Checks)).FontSize(11).TextColor(t.TextMuted)
+				ui.Spacer(c)
+				a.smallButton(c, icPlus, a.T("add_check"), false, !canIndex || databaseKindOf(conn.cfg) == database.SQLite, func() { a.openAddConstraint(tab, "check") })
+			})
+			if len(meta.Checks) == 0 {
+				ui.Text(c, a.T("no_checks")).FontSize(12.5).TextColor(t.TextMuted)
+			} else {
+				for _, ck := range meta.Checks {
+					ck := ck
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(7, 10).Radius(7).Background(t.Surface).Children(func() {
+						ui.Text(c, ck.Name).FontSize(11.5).TextColor(t.Accent).Width(130).SingleLine()
+						ui.Text(c, ck.Expression).Font("monospace").FontSize(11.5).Grow(1).SingleLine().Tooltip(ck.Expression)
+						if ck.Name != "" && ck.Name != "CHECK" {
+							if ui.Button(c, a.T("delete")).Padding(2, 7).Height(24).FontSize(11).Disabled(!canIndex || databaseKindOf(conn.cfg) == database.SQLite).Clicked() {
+								a.askDropConstraint(tab, ck.Name)
+							}
+						}
+					})
+				}
+			}
 		})
 
 		// DDL.

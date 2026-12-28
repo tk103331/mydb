@@ -19,17 +19,19 @@ import (
 // Connection is a saved database connection. Password is filled in by the
 // app when loading and is never marshaled into the JSON file.
 type Connection struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Kind     string `json:"kind"`
-	File     string `json:"file,omitempty"`
-	Host     string `json:"host,omitempty"`
-	Port     int    `json:"port,omitempty"`
-	User     string `json:"user,omitempty"`
-	Database string `json:"database,omitempty"`
-	SSLMode  string `json:"sslMode,omitempty"`
-	Params   string `json:"params,omitempty"`
-	Password string `json:"-"`
+	Production bool   `json:"production,omitempty"`
+	ReadOnly   bool   `json:"readOnly,omitempty"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Kind       string `json:"kind"`
+	File       string `json:"file,omitempty"`
+	Host       string `json:"host,omitempty"`
+	Port       int    `json:"port,omitempty"`
+	User       string `json:"user,omitempty"`
+	Database   string `json:"database,omitempty"`
+	SSLMode    string `json:"sslMode,omitempty"`
+	Params     string `json:"params,omitempty"`
+	Password   string `json:"-"`
 
 	// Optional SSH tunnel. Secrets are never written to the data file.
 	SSHHost       string `json:"sshHost,omitempty"`
@@ -44,6 +46,13 @@ type Connection struct {
 // Settings are the layout and preference values remembered between launches.
 type Settings struct {
 	SidebarWidth    float32 `json:"sidebarWidth,omitempty"`
+	SidebarHidden   bool    `json:"sidebarHidden,omitempty"`
+	ShowRecent      bool    `json:"showRecent,omitempty"`
+	EditorSize      int     `json:"editorSize,omitempty"`
+	SoftWrap        bool    `json:"softWrap,omitempty"`
+	QueryLimit      int     `json:"queryLimit,omitempty"`
+	QueryTimeout    int     `json:"queryTimeout,omitempty"` // seconds, zero disables the deadline
+	SkipHistory     bool    `json:"skipHistory,omitempty"`
 	ResultPercent   float32 `json:"resultPercent,omitempty"`
 	LastConnection  string  `json:"lastConnection,omitempty"`
 	Locale          string  `json:"locale,omitempty"`
@@ -58,6 +67,10 @@ type Settings struct {
 
 // TabState is one restored tab in the saved session.
 type TabState struct {
+	Pinned       bool   `json:"pinned,omitempty"`
+	Named        bool   `json:"named,omitempty"`
+	Cursor       int    `json:"cursor,omitempty"`
+	FileDigest   string `json:"fileDigest,omitempty"`
 	Kind         string `json:"kind"` // query, table, redis, redis-console
 	ConnectionID string `json:"connectionId,omitempty"`
 	Title        string `json:"title,omitempty"`
@@ -199,6 +212,7 @@ type Store struct {
 	secrets     SecretStore
 	connections []Connection
 	history     []HistoryEntry
+	snippets    []Snippet
 	settings    Settings
 	session     SessionState
 }
@@ -223,6 +237,7 @@ const maxHistory = 200
 type dataFile struct {
 	Connections []Connection   `json:"connections"`
 	History     []HistoryEntry `json:"history,omitempty"`
+	Snippets    []Snippet      `json:"snippets,omitempty"`
 	Settings    Settings       `json:"settings,omitempty"`
 	Session     SessionState   `json:"session,omitempty"`
 }
@@ -242,6 +257,7 @@ func Open(dir string, secrets SecretStore) (*Store, error) {
 		} else {
 			s.connections = df.Connections
 			s.history = df.History
+			s.snippets = df.Snippets
 			s.settings = df.Settings
 			s.session = df.Session
 			if s.session.Active == 0 && len(s.session.Tabs) == 0 {
@@ -559,7 +575,7 @@ func (s *Store) saveLocked() error {
 	if s.path == "" {
 		return nil
 	}
-	df := dataFile{Connections: s.connections, History: s.history, Settings: s.settings, Session: s.session}
+	df := dataFile{Connections: s.connections, History: s.history, Snippets: s.snippets, Settings: s.settings, Session: s.session}
 	if df.Connections == nil {
 		df.Connections = []Connection{}
 	}

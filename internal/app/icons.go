@@ -9,6 +9,9 @@ func icon(shapes string) *ui.SVG {
 }
 
 var (
+	icPin      = icon(`<path d="m14 3 7 7-3 1-4 4-1 5-9-9 5-1 4-4 1-3ZM3 21l5-5"/>`)
+	icBookmark = icon(`<path d="M6 3h12a1 1 0 0 1 1 1v17l-7-5-7 5V4a1 1 0 0 1 1-1Z"/>`)
+	icCompare  = icon(`<path d="M3 7h17m-5-5 5 5-5 5M21 17H4m5-5-5 5 5 5"/>`)
 	icDatabase = icon(`<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/>`)
 	icTable    = icon(`<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18"/>`)
 	icView     = icon(`<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>`)

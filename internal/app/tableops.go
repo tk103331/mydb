@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,7 +33,7 @@ type TableOp struct {
 // supportsTableOps reports whether conn is a ready SQL connection whose
 // tables can be managed with DDL statements.
 func supportsTableOps(conn *Conn) bool {
-	if conn == nil || conn.sess == nil || conn.status != ConnReady || conn.isMongo() || conn.isRedis() {
+	if conn == nil || conn.sess == nil || conn.status != ConnReady || conn.isMongo() || conn.isRedis() || conn.cfg.ReadOnly {
 		return false
 	}
 	switch databaseKindOf(conn.cfg) {
@@ -101,7 +102,7 @@ func (a *App) tableOpDialog(c *ui.Context) {
 	op := a.tableOp
 	t := c.Theme()
 	open := true
-	ui.Modal(c, &open, func() {
+	workspaceDialog(c, &open, func() {
 		ui.Column(c).Width(520).Gap(12).Children(func() {
 			title, ic := "", icTable
 			switch op.kind {
@@ -183,6 +184,7 @@ func (a *App) tableOpDialog(c *ui.Context) {
 			if op.errMsg != "" {
 				ui.Text(c, op.errMsg).FontSize(12).TextColor(t.Danger).Selectable()
 			}
+			a.ddlPreview(c, a.previewTableOp(op))
 			ui.Row(c).Gap(8).Justify(ui.End).PaddingTop(2).Children(func() {
 				if ui.Button(c, a.T("cancel")).Disabled(op.saving).Clicked() {
 					a.tableOp = nil
@@ -315,10 +317,12 @@ func (a *App) runTableOp(op *TableOp) {
 				return
 			}
 			a.tableOp = nil
+			table := orig.table
 			switch orig.kind {
 			case "rename-table":
 				newName := strings.TrimSpace(orig.name)
 				a.tableRenamed(connID, orig.ns, orig.table, newName)
+				table = newName
 				a.notify(a.Tf("tableop_renamed", orig.table, newName))
 			case "add-column":
 				a.notify(a.Tf("tableop_created_column", strings.TrimSpace(orig.name)))
@@ -338,46 +342,24 @@ func (a *App) runTableOp(op *TableOp) {
 				}
 				a.notify(a.Tf("tableop_created_index", name))
 			}
-			a.refreshAfterTableDDL(connID, orig.tabID, orig.kind == "rename-table", orig.ns, orig.table)
+			a.refreshAfterTableDDL(connID, orig.ns, table)
 			a.invalidate()
 		})
 	})
 }
 
-// refreshAfterTableDDL reloads the connection's schema and updates open table
-// tabs after a DDL change. When renamed is true the old table tab follows the
-// new name (updated by tableRenamed already).
-func (a *App) refreshAfterTableDDL(connID, tabID string, renamed bool, ns, oldTable string) {
+// Reload affected tabs only after the new column and key metadata arrives.
+func (a *App) refreshAfterTableDDL(connID, ns, table string) {
 	conn := a.conns[connID]
 	if conn == nil || conn.sess == nil {
 		return
 	}
-	a.loadSchema(conn)
 	for _, tab := range a.tabs {
-		if tab.Table == nil || tab.Table.connID != connID {
-			continue
-		}
-		if renamed {
-			if tab.Table.ns != ns {
-				continue
-			}
-			if tab.ID == tabID || tab.Table.tableName != oldTable {
-				continue
-			}
-			a.reloadTable(tab, false)
-			continue
-		}
-		if tab.Table.ns == ns && tab.Table.tableName == oldTable {
-			tab.Table.ddlFor = ""
-			if tab.ID == tabID {
-				if tab.Table.subview == 1 {
-					a.loadDDL(tab)
-				} else {
-					a.reloadTable(tab, false)
-				}
-			}
+		if tt := tab.Table; tt != nil && tt.connID == connID && tt.ns == ns && tt.tableName == table {
+			tt.waitForSchema()
 		}
 	}
+	a.loadSchema(conn)
 }
 
 // tableRenamed updates open tabs that showed oldName so they point at the
@@ -395,6 +377,13 @@ func (a *App) tableRenamed(connID, ns, oldName, newName string) {
 		tt.ddlErr = ""
 		tab.Title = newName
 	}
+	for i := range a.closed {
+		s := &a.closed[i].state
+		if s.Kind == "table" && s.ConnectionID == connID && s.Namespace == ns && s.Table == oldName {
+			s.Table, s.Title = newName, newName
+		}
+	}
+	a.persistSession()
 }
 
 // askTruncateTable asks for confirmation, then removes every row.
@@ -422,15 +411,9 @@ func (a *App) truncateTable(connID, ns, table string) {
 		a.notify(err.Error())
 		return
 	}
-	a.execTableDDL(connID, "", []string{sqlText}, func() {
+	a.execTableDDL(connID, []string{sqlText}, func() {
 		a.notify(a.Tf("tableop_truncated", table))
-		a.refreshAfterTableDDL(connID, "", false, ns, table)
-		// Reload every open tab of the table, not only the structure view.
-		for _, tab := range a.tabs {
-			if tab.Table != nil && tab.Table.connID == connID && tab.Table.ns == ns && tab.Table.tableName == table {
-				a.reloadTable(tab, false)
-			}
-		}
+		a.refreshAfterTableDDL(connID, ns, table)
 	})
 }
 
@@ -463,13 +446,17 @@ func (a *App) dropTable(connID, ns, table string, isView bool) {
 		a.notify(err.Error())
 		return
 	}
-	a.execTableDDL(connID, "", []string{sqlText}, func() {
+	a.execTableDDL(connID, []string{sqlText}, func() {
 		a.notify(a.Tf("tableop_dropped", table))
+		a.closed = slices.DeleteFunc(a.closed, func(d closedTab) bool {
+			return d.state.Kind == "table" && d.state.ConnectionID == connID && d.state.Namespace == ns && d.state.Table == table
+		})
 		// Close tabs that showed the dropped table.
 		kept := a.tabs[:0]
 		removedActive := false
 		for _, tab := range a.tabs {
 			if tab.Table != nil && tab.Table.connID == connID && tab.Table.ns == ns && tab.Table.tableName == table {
+				tab.Table.stopReads()
 				if a.activeTab == tab.ID {
 					removedActive = true
 				}
@@ -509,16 +496,16 @@ func (a *App) askDropColumn(tab *Tab, column string) {
 		a.notify(err.Error())
 		return
 	}
-	connID, ns, table, tabID := conn.cfg.ID, tab.Table.ns, tab.Table.tableName, tab.ID
+	connID, ns, table := conn.cfg.ID, tab.Table.ns, tab.Table.tableName
 	a.confirm = &Confirm{
 		Title:       a.Tf("tableop_drop_column_title", column),
 		Body:        a.Tf("tableop_drop_column_body", table),
 		Buttons:     []string{a.T("cancel"), a.T("conn_delete_confirm")},
 		Destructive: true,
 		OnConfirm: func() {
-			a.execTableDDL(connID, tabID, []string{sqlText}, func() {
+			a.execTableDDL(connID, []string{sqlText}, func() {
 				a.notify(a.Tf("tableop_dropped_column", column))
-				a.refreshAfterTableDDL(connID, tabID, false, ns, table)
+				a.refreshAfterTableDDL(connID, ns, table)
 			})
 		},
 	}
@@ -539,16 +526,16 @@ func (a *App) askDropIndex(tab *Tab, index string) {
 		a.notify(err.Error())
 		return
 	}
-	connID, ns, table, tabID := conn.cfg.ID, tab.Table.ns, tab.Table.tableName, tab.ID
+	connID, ns, table := conn.cfg.ID, tab.Table.ns, tab.Table.tableName
 	a.confirm = &Confirm{
 		Title:       a.Tf("tableop_drop_index_title", index),
 		Body:        a.Tf("tableop_drop_index_body", table),
 		Buttons:     []string{a.T("cancel"), a.T("conn_delete_confirm")},
 		Destructive: true,
 		OnConfirm: func() {
-			a.execTableDDL(connID, tabID, []string{sqlText}, func() {
+			a.execTableDDL(connID, []string{sqlText}, func() {
 				a.notify(a.Tf("tableop_index_dropped", index))
-				a.refreshAfterTableDDL(connID, tabID, false, ns, table)
+				a.refreshAfterTableDDL(connID, ns, table)
 			})
 		},
 	}
@@ -556,7 +543,13 @@ func (a *App) askDropIndex(tab *Tab, index string) {
 
 // execTableDDL runs DDL statements in the background and calls done on the UI
 // thread when they all succeed; failures become a toast.
-func (a *App) execTableDDL(connID, tabID string, stmts []string, done func()) {
+func (a *App) execTableDDL(connID string, stmts []string, done func()) {
+	for _, t := range a.tabs {
+		if t.Table != nil && t.Table.connID == connID && len(t.Table.changes) > 0 {
+			a.notify(a.T("finish_changes"))
+			return
+		}
+	}
 	conn := a.conns[connID]
 	if conn == nil || conn.sess == nil {
 		a.notify(a.T("connection_not_ready"))
@@ -582,15 +575,6 @@ func (a *App) execTableDDL(connID, tabID string, stmts []string, done func()) {
 			}
 			if done != nil {
 				done()
-			}
-			if tabID != "" {
-				if t2 := a.findTab(tabID); t2 != nil && t2.Table != nil {
-					if t2.Table.subview == 1 {
-						a.loadDDL(t2)
-					} else {
-						a.reloadTable(t2, false)
-					}
-				}
 			}
 			a.invalidate()
 		})

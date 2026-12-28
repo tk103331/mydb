@@ -138,9 +138,7 @@ func (a *App) redisKeyView(c *ui.Context, tab *Tab) {
 	rk := tab.Redis
 	t := c.Theme()
 
-	bar := ui.Row(c).Height(42).Shrink(0).Padding(0, 10).Gap(8).AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).BorderColor(t.Border)
-	bar.Children(func() {
+	workspaceToolbar(c, tab.Title, func() {
 		ui.Icon(c, icKey).Size(15, 15).TextColor(t.TextMuted).Shrink(0)
 		if rk.info != nil {
 			typ := rk.info.Type
@@ -149,7 +147,7 @@ func (a *App) redisKeyView(c *ui.Context, tab *Tab) {
 				ui.Text(c, strings.ToUpper(typ)).FontSize(9.5).FontWeight(700).TextColor(redisTypeColor(typ))
 			})
 		}
-		ui.Text(c, rk.key).Font("monospace").FontSize(13).FontWeight(550).SingleLine().Grow(1).Tooltip(rk.key)
+		ui.Text(c, rk.key).MaxWidth(a.paneWidth(c) / 3).Font("monospace").FontSize(13).FontWeight(550).SingleLine().Grow(1).Tooltip(rk.key)
 		a.iconButton(c, icEdit, a.T("redis_rename_key"), func() { a.openRedisRenameOp(tab) }).Tooltip(a.T("redis_rename_key"))
 		a.iconButton(c, icCopy, a.T("redis_copy_key"), func() {
 			c.WriteClipboard(rk.key)
@@ -169,7 +167,7 @@ func (a *App) redisKeyView(c *ui.Context, tab *Tab) {
 				a.openRedisTTLOp(tab)
 			}
 		}
-		a.iconButton(c, icRefresh, a.T("refresh"), func() { a.reloadRedisKey(tab) }).Tooltip(a.T("refresh") + "  ⌘R")
+		a.iconButton(c, icRefresh, a.T("refresh"), func() { a.reloadRedisKey(tab) }).Tooltip(a.T("refresh") + "  " + ui.ShortcutText(ui.Cmd, ui.KeyR))
 		del := ui.Button(c, "").Height(28).Padding(3, 8).Label(a.T("redis_delete_key"))
 		del.Children(func() {
 			ui.Icon(c, icTrash).Size(13, 13).TextColor(t.Danger)
@@ -262,6 +260,19 @@ func (a *App) saveRedisString(tab *Tab) {
 	conn := a.conns[rk.connID]
 	if conn == nil || conn.redis == nil {
 		a.notify(a.T("connection_not_ready"))
+		return
+	}
+	if a.blocked(conn) {
+		return
+	}
+	a.confirmProduction(conn, a.T("redis_saved"), func() { a.saveRedisStringNow(tab) })
+	return
+}
+
+func (a *App) saveRedisStringNow(tab *Tab) {
+	rk := tab.Redis
+	conn := a.conns[rk.connID]
+	if conn == nil || conn.redis == nil {
 		return
 	}
 	sess := conn.redis
@@ -593,6 +604,17 @@ func (a *App) runRedisOp(op *RedisOp) {
 		op.errMsg = a.T("connection_not_ready")
 		return
 	}
+	if a.blocked(conn) {
+		return
+	}
+	a.confirmProduction(conn, a.T("redis_saved"), func() { a.runRedisOpNow(op) })
+}
+func (a *App) runRedisOpNow(op *RedisOp) {
+	conn := a.conns[op.connID]
+	if conn == nil || conn.redis == nil {
+		op.errMsg = a.T("connection_not_ready")
+		return
+	}
 	var ttlSeconds, score float64
 	switch op.kind {
 	case "ttl":
@@ -757,7 +779,7 @@ func (a *App) redisOpDialog(c *ui.Context) {
 	op := a.redisOp
 	t := c.Theme()
 	open := true
-	ui.Modal(c, &open, func() {
+	workspaceDialog(c, &open, func() {
 		ui.Column(c).Width(500).Gap(10).Children(func() {
 			title := ""
 			ic := icKey
@@ -891,6 +913,9 @@ func (a *App) askDeleteRedisKey(connID, key string) {
 func (a *App) deleteRedisKey(connID, key string) {
 	conn := a.conns[connID]
 	if conn == nil || conn.redis == nil {
+		return
+	}
+	if a.blocked(conn) {
 		return
 	}
 	sess := conn.redis
@@ -1044,6 +1069,9 @@ func (a *App) execRedisDelete(tab *Tab, successKey string, run func(ctx context.
 	}
 	conn := a.conns[tab.Redis.connID]
 	if conn == nil || conn.redis == nil {
+		return
+	}
+	if a.blocked(conn) {
 		return
 	}
 	sess := conn.redis

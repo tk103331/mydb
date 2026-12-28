@@ -121,6 +121,7 @@ INSERT INTO mydb_it.orders (order_id, line_no, user_id, amount, note) VALUES
 	if err != nil || count != 2 {
 		t.Fatalf("filtered count = %d, %v", count, err)
 	}
+	checkBoundFilter(t, sess, users)
 	page, err := sess.SelectRows(ctx, usersQ, "", sess.OrderByPrimaryKey(users.PrimaryKey), 2, 0)
 	if err != nil || len(page.Rows) != 2 || page.Rows[0][1].Text != "Ada" || page.Rows[1][1].Text != "Bob" {
 		t.Fatalf("page 1 = %+v, %v", page, err)

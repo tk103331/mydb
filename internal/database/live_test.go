@@ -275,6 +275,7 @@ func exerciseLiveSQL(t *testing.T, sess *Session, ns, seed, viewRef string) {
 	if err != nil || count != 2 {
 		t.Fatalf("filtered count = %d, %v", count, err)
 	}
+	checkBoundFilter(t, sess, users)
 	page, err := sess.SelectRows(ctx, usersQ, "", sess.OrderByPrimaryKey(users.PrimaryKey), 2, 0)
 	if err != nil || len(page.Rows) != 2 {
 		t.Fatalf("page 1 = %+v, %v", page, err)

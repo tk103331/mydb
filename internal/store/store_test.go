@@ -8,6 +8,54 @@ import (
 	"testing"
 )
 
+func TestSnippetPersistenceAndRollback(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir, NewMemorySecrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.SaveSnippet(Snippet{Name: "  ", SQL: "SELECT 1"}) == nil || s.SaveSnippet(Snippet{Name: "test", SQL: " \n"}) == nil {
+		t.Fatal("blank snippet accepted")
+	}
+	if err := s.SaveSnippet(Snippet{Name: "  report  ", SQL: "SELECT 1", ConnectionID: "local"}); err != nil {
+		t.Fatal(err)
+	}
+	items := s.Snippets()
+	items[0].SQL = "SELECT 2"
+	if s.Snippets()[0].SQL != "SELECT 1" || items[0].Name != "report" || items[0].ID == "" {
+		t.Fatal(items)
+	}
+	if err := s.SaveSnippet(items[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ClearHistory(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(dir, NewMemorySecrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Snippets(); len(got) != 1 || got[0] != items[0] {
+		t.Fatalf("reopened: %+v", got)
+	}
+	path := s.path
+	s.path = filepath.Join(path, "impossible")
+	if s.DeleteSnippet(items[0].ID) == nil || s.SaveSnippet(Snippet{Name: "another", SQL: "SELECT 3"}) == nil {
+		t.Fatal("write unexpectedly succeeded")
+	}
+	if got := s.Snippets(); len(got) != 1 || got[0] != items[0] {
+		t.Fatalf("rollback: %+v", got)
+	}
+	s.path = path
+	if err := s.DeleteSnippet(items[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(dir, NewMemorySecrets())
+	if err != nil || len(s.Snippets()) != 0 {
+		t.Fatal("delete failed", err)
+	}
+}
+
 func TestStorePersistenceAndSecrets(t *testing.T) {
 	dir := t.TempDir()
 	secrets := NewMemorySecrets()

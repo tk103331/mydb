@@ -5,7 +5,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
 	"mydb/internal/store"
@@ -19,13 +21,13 @@ func (a *App) snapshotSession() store.SessionState {
 		var ts store.TabState
 		switch {
 		case t.Query != nil:
-			sql := t.Query.ed.Buffer.String()
-			if t.Query.filePath == "" && strings.TrimSpace(sql) == "" {
+			sql := sqlFileText(t.Query.ed.Buffer)
+			if t.Query.filePath == "" && strings.TrimSpace(sql) == "" && !t.pinned && !t.named {
 				continue
 			}
 			ts = store.TabState{
 				Kind: "query", ConnectionID: t.Query.connID, Title: t.Title,
-				SQL: sql, FilePath: t.Query.filePath,
+				SQL: sql, FilePath: t.Query.filePath, Cursor: t.Query.ed.Cursor(), FileDigest: t.Query.fileDigest,
 			}
 		case t.Table != nil:
 			if _, ok := a.conns[t.Table.connID]; !ok {
@@ -57,6 +59,7 @@ func (a *App) snapshotSession() store.SessionState {
 		default:
 			continue
 		}
+		ts.Pinned, ts.Named = t.pinned, t.named
 		if t.ID == a.activeTab {
 			s.Active = len(s.Tabs)
 		}
@@ -65,13 +68,38 @@ func (a *App) snapshotSession() store.SessionState {
 	return s
 }
 
-// persistSession saves the open tabs for the next launch. Call on the UI
-// thread; failures are ignored because the session is a convenience.
+// Persist drafts after typing pauses, without modifying the user's SQL file.
+func (a *App) trackDraft(c *ui.Context, q *QueryTab) {
+	if v := q.ed.Buffer.Version(); v != q.draftVersion {
+		q.draftVersion = v
+		q.draftDue = c.Now().Add(1200 * time.Millisecond)
+	}
+	if q.draftDue.IsZero() {
+		return
+	}
+	if wait := q.draftDue.Sub(c.Now()); wait > 0 {
+		c.After(wait)
+		return
+	}
+	q.draftDue = time.Time{}
+	a.persistSession()
+}
+
+// persistSession saves the open tabs for the next launch on the UI thread.
 func (a *App) persistSession() {
 	if a.store == nil {
 		return
 	}
-	_ = a.store.SaveSession(a.snapshotSession())
+	if err := a.store.SaveSession(a.snapshotSession()); err != nil {
+		a.notify(a.Tf("session_save_error", err.Error()))
+		return
+	}
+	for _, tab := range a.tabs {
+		if q := tab.Query; q != nil {
+			q.draftVersion = q.ed.Buffer.Version()
+			q.draftDue = time.Time{}
+		}
+	}
 }
 
 // restoreSession rebuilds tabs from the saved session. Table and Redis key
@@ -157,6 +185,7 @@ func (a *App) restoreSession(sess store.SessionState) {
 		if tab == nil {
 			continue
 		}
+		tab.pinned, tab.named = ts.Pinned, ts.Named
 		if i == sess.Active {
 			activeID = tab.ID
 		}
@@ -178,7 +207,7 @@ func (a *App) restoreSession(sess store.SessionState) {
 // disk restores as modified with the disk text as its saved baseline.
 func (a *App) restoreQueryTab(ts store.TabState, n int) *Tab {
 	connID := ts.ConnectionID
-	if _, ok := a.conns[connID]; !ok {
+	if !a.sqlConnection(connID) {
 		connID = ""
 	}
 	title := ts.Title
@@ -188,11 +217,19 @@ func (a *App) restoreQueryTab(ts store.TabState, n int) *Tab {
 		title = filepath.Base(filePath)
 		if data, err := os.ReadFile(filePath); err == nil {
 			buf = editor.NewBuffer(string(data))
-			if string(data) != ts.SQL {
+			// A clean file may have changed outside MyDB. Prefer the current
+			// disk copy in that case, but never replace a local draft.
+			if string(data) == ts.SQL || ts.FileDigest == sqlDigest(ts.SQL) {
+				ts.FileDigest = sqlDigest(string(data))
+			} else {
+				if ts.FileDigest == "" {
+					ts.FileDigest = sqlDigest(ts.SQL)
+				}
 				buf.Set(ts.SQL)
 			}
 		} else {
-			buf = editor.NewBuffer(ts.SQL)
+			buf = editor.NewBuffer("")
+			buf.Set(ts.SQL)
 		}
 	} else {
 		if title == "" {
@@ -206,9 +243,11 @@ func (a *App) restoreQueryTab(ts store.TabState, n int) *Tab {
 	buf.SetLanguage(editor.LanguageFor("query.sql"))
 	st := a.newSQLEditor("", connID)
 	st.Buffer = buf
+	pos := max(0, min(ts.Cursor, buf.Len()))
+	st.Select(pos, pos)
 	return &Tab{
 		ID: a.nextTabID(), Kind: tabQuery, Title: title,
-		Query: &QueryTab{connID: connID, ed: st, resultIdx: -1, filePath: filePath},
+		Query: &QueryTab{connID: connID, ed: st, resultIdx: -1, filePath: filePath, fileDigest: ts.FileDigest, draftVersion: buf.Version()},
 	}
 }
 

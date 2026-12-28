@@ -347,7 +347,7 @@ func (a *App) importDialog(c *ui.Context) {
 	dlg := a.importDlg
 	t := c.Theme()
 	open := true
-	ui.Modal(c, &open, func() {
+	workspaceDialog(c, &open, func() {
 		ui.Column(c).Width(620).Gap(11).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, icUpload).Size(18, 18).TextColor(t.Accent)
@@ -500,6 +500,14 @@ func (a *App) runImportCSV(dlg *ImportDialog) {
 	conn := a.conns[dlg.connID]
 	if conn == nil || conn.sess == nil {
 		dlg.errMsg = a.T("connection_not_ready")
+		return
+	}
+	if a.blocked(conn) {
+		dlg.errMsg = a.T("read_only_hint")
+		return
+	}
+	if t := a.findTab(dlg.tabID); t != nil && t.Table != nil && len(t.Table.changes) > 0 {
+		dlg.errMsg = a.T("finish_changes")
 		return
 	}
 	meta := a.tableOf(conn, dlg.ns, dlg.tableName)

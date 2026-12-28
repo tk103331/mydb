@@ -69,12 +69,13 @@ func (a *App) newTableDialog(c *ui.Context) {
 	d := a.designer
 	t := c.Theme()
 	open := true
-	ui.Modal(c, &open, func() {
+	workspaceDialog(c, &open, func() {
 		ui.Column(c).Width(720).Gap(12).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, icTable).Size(18, 18).TextColor(t.Accent)
 				ui.Text(c, a.T("new_table_title")).FontSize(17).FontWeight(650)
 				ui.Spacer(c)
+				engineIcon(c, d.kind, 16)
 				ui.Text(c, d.kind.Label()).FontSize(11.5).TextColor(t.TextMuted)
 			})
 			conn := a.conns[d.connID]
@@ -152,6 +153,9 @@ func (a *App) newTableDialog(c *ui.Context) {
 			if d.errMsg != "" {
 				ui.Text(c, d.errMsg).FontSize(12).TextColor(t.Danger).Selectable()
 			}
+			if sql, err := database.CreateTableSQL(d.kind, d.ns, d.name, d.cols); err == nil {
+				a.ddlPreview(c, sql)
+			}
 			ui.Row(c).Gap(8).AlignItems(ui.Center).PaddingTop(2).Children(func() {
 				ui.Spacer(c)
 				if ui.Button(c, a.T("cancel")).Disabled(d.busy).Clicked() {
@@ -179,7 +183,7 @@ func (a *App) createTableFromDesigner(d *TableDesigner) {
 		return
 	}
 	conn := a.conns[d.connID]
-	if conn == nil || conn.sess == nil {
+	if conn == nil || conn.sess == nil || a.blocked(conn) {
 		d.errMsg = a.T("connection_not_ready")
 		return
 	}
@@ -220,7 +224,7 @@ func (a *App) createTableFromDesigner(d *TableDesigner) {
 // canCreateTable reports whether conn is a ready SQL connection for which
 // the table designer can build DDL.
 func (a *App) canCreateTable(conn *Conn) bool {
-	if conn == nil || conn.status != ConnReady || conn.sess == nil || conn.isMongo() || conn.isRedis() {
+	if conn == nil || conn.status != ConnReady || conn.sess == nil || conn.isMongo() || conn.isRedis() || conn.cfg.ReadOnly {
 		return false
 	}
 	switch databaseKindOf(conn.cfg) {

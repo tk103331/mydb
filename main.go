@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"log"
 	"path/filepath"
+	"runtime"
 
 	"github.com/egoist/mygo"
 
@@ -21,6 +22,9 @@ var version = "0.4.0"
 
 //go:embed mygo.json
 var configJSON []byte
+
+//go:embed resources/icon.png
+var appIcon []byte
 
 // updateRepo returns updates.github from mygo.json so read-only update checks
 // in builds without the signed updater know which releases to query.
@@ -41,7 +45,7 @@ func main() {
 	secrets := store.KeychainSecrets{
 		Fallback: store.NewFileSecrets(filepath.Join(dir, "secrets.json")),
 	}
-	a, err := app.New(app.Options{Dir: dir, Secrets: secrets, Version: version, UpdateRepo: updateRepo()})
+	a, err := app.New(app.Options{Dir: dir, Secrets: secrets, Version: version, UpdateRepo: updateRepo(), Icon: appIcon, RuntimeOS: runtime.GOOS})
 	if err != nil {
 		log.Fatal(err)
 	}

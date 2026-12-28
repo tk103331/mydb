@@ -95,7 +95,7 @@ func (a *App) dumpDialog(c *ui.Context) {
 	dlg := a.dumpDlg
 	t := c.Theme()
 	open := true
-	ui.Modal(c, &open, func() {
+	workspaceDialog(c, &open, func() {
 		ui.Column(c).Width(520).Gap(12).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, icDownload).Size(18, 18).TextColor(t.Accent)
@@ -105,6 +105,8 @@ func (a *App) dumpDialog(c *ui.Context) {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				if conn != nil {
 					a.statusDot(c, conn, 7)
+					kind := databaseKindOf(conn.cfg)
+					engineIcon(c, kind, 16).Tooltip(kind.Label())
 					ui.Text(c, conn.cfg.Name).FontSize(12.5).FontWeight(550).SingleLine()
 				}
 			})

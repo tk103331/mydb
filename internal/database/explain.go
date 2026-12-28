@@ -29,28 +29,40 @@ func (s *Session) ExplainSQL(stmt string) string {
 // uses EXPLAIN PLAN plus DBMS_XPLAN.DISPLAY on one dedicated connection so
 // the session setting never leaks into the pool.
 func (s *Session) ExplainQuery(ctx context.Context, stmt string, maxRows int) ExecResult {
+	return s.explainOn(ctx, nil, stmt, maxRows)
+}
+
+func (s *Session) explainOn(ctx context.Context, conn runner, stmt string, maxRows int) ExecResult {
 	start := time.Now()
 	fail := func(err error) ExecResult {
 		res := ExecResult{Elapsed: time.Since(start), Err: err}
 		res.Results = []StatementResult{{SQL: stmt, ReturnsRows: true, Err: err, Duration: res.Elapsed}}
 		if ctx.Err() != nil {
 			res.Cancelled = true
+			res.TimedOut = ctx.Err() == context.DeadlineExceeded
 		}
 		return res
 	}
 	switch s.kind {
 	case SQLServer, Oracle:
 	default:
-		return s.Execute(ctx, s.ExplainSQL(stmt), maxRows)
+		if conn == nil {
+			conn = s.db
+		}
+		return s.execute(ctx, conn, s.ExplainSQL(stmt), maxRows)
 	}
-	conn, err := s.db.Conn(ctx)
-	if err != nil {
-		return fail(err)
+	if conn == nil {
+		pinned, err := s.db.Conn(ctx)
+		if err != nil {
+			return fail(err)
+		}
+		defer pinned.Close()
+		conn = pinned
 	}
-	defer conn.Close()
 
 	t0 := time.Now()
 	var planRows [][]Value
+	var truncated bool
 	var cols []string
 	switch s.kind {
 	case SQLServer:
@@ -68,7 +80,7 @@ func (s *Session) ExplainQuery(ctx context.Context, stmt string, maxRows int) Ex
 		if err != nil {
 			return fail(err)
 		}
-		cols, planRows, err = scanExplainRows(rows, maxRows)
+		cols, planRows, truncated, err = scanExplainRows(rows, maxRows)
 		if err != nil {
 			return fail(err)
 		}
@@ -86,7 +98,7 @@ func (s *Session) ExplainQuery(ctx context.Context, stmt string, maxRows int) Ex
 		if err != nil {
 			return fail(err)
 		}
-		cols, planRows, err = scanExplainRows(rows, maxRows)
+		cols, planRows, truncated, err = scanExplainRows(rows, maxRows)
 		if err != nil {
 			return fail(err)
 		}
@@ -97,6 +109,7 @@ func (s *Session) ExplainQuery(ctx context.Context, stmt string, maxRows int) Ex
 		ReturnsRows: true,
 		Columns:     cols,
 		Rows:        planRows,
+		Truncated:   truncated,
 		Duration:    time.Since(t0),
 	}}
 	return res
@@ -109,11 +122,11 @@ func scanExplainRows(rows interface {
 	Scan(...any) error
 	Err() error
 	Close() error
-}, maxRows int) ([]string, [][]Value, error) {
+}, maxRows int) ([]string, [][]Value, bool, error) {
 	defer rows.Close()
 	cols, err := rows.Columns()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	raw := make([]any, len(cols))
 	ptrs := make([]any, len(cols))
@@ -123,13 +136,13 @@ func scanExplainRows(rows interface {
 	var out [][]Value
 	for rows.Next() {
 		if maxRows > 0 && len(out) >= maxRows {
-			break
+			return cols, out, true, nil
 		}
 		for i := range raw {
 			raw[i] = nil
 		}
 		if err := rows.Scan(ptrs...); err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
 		row := make([]Value, len(cols))
 		for i, v := range raw {
@@ -138,7 +151,7 @@ func scanExplainRows(rows interface {
 		out = append(out, row)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
-	return cols, out, nil
+	return cols, out, false, nil
 }

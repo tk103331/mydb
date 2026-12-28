@@ -22,7 +22,7 @@ func (a *App) exportResultAsync(tabID string, resultIdx int, format string) {
 	if tab == nil || tab.Query == nil || tab.Query.exec == nil || resultIdx < 0 || resultIdx >= len(tab.Query.exec.Results) {
 		return
 	}
-	res := tab.Query.exec.Results[resultIdx]
+	res := tab.Query.exportSnapshot(resultIdx)
 	name := strings.TrimSpace(tab.Title)
 	if name == "" {
 		name = "export"
@@ -60,6 +60,17 @@ func (a *App) exportResultAsync(tabID string, resultIdx int, format string) {
 	}()
 }
 
+// A later header click can reorder the grid while the save dialog is open.
+// Snapshot the row order, sharing only the immutable cell data.
+func (q *QueryTab) exportSnapshot(idx int) database.StatementResult {
+	res := q.exec.Results[idx]
+	if q.gridFor == &q.exec.Results[idx] && q.grid.res != nil {
+		res.Rows = q.grid.res.Rows
+	}
+	res.Rows = append([][]database.Value(nil), res.Rows...)
+	return res
+}
+
 // exportTableAsync exports a table's rows (all pages matching the active
 // filter) to CSV or JSON after asking for a destination.
 func (a *App) exportTableAsync(tabID string, format string) {
@@ -76,8 +87,12 @@ func (a *App) exportTableAsync(tabID string, format string) {
 	}
 	sess := conn.sess
 	qualified := meta.Qualified(databaseKindOf(conn.cfg))
-	where := tt.appliedFilter
-	orderBy := sess.OrderByPrimaryKey(meta.PrimaryKey)
+	where, args, err := tt.visual.Predicate(sess.Kind(), meta, tt.appliedFilter)
+	if err != nil {
+		a.notify(a.Tf("export_failed", err.Error()))
+		return
+	}
+	orderBy := tt.orderBy(sess, meta)
 	parent := a.win
 	filterName := "CSV"
 	if format == "json" {
@@ -102,7 +117,7 @@ func (a *App) exportTableAsync(tabID string, format string) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
-		res, truncated, qerr := exportTableData(ctx, sess, qualified, where, orderBy, maxRows)
+		res, truncated, qerr := exportTableData(ctx, sess, qualified, where, orderBy, maxRows, args...)
 		if qerr == nil {
 			qerr = exportResult(path, format, res)
 		}
@@ -123,8 +138,8 @@ func (a *App) exportTableAsync(tabID string, format string) {
 
 // exportTableData queries the rows of a table for export and converts them to
 // a statement result. truncated reports that maxRows stopped the read.
-func exportTableData(ctx context.Context, sess *database.Session, qualified, where, orderBy string, maxRows int) (res database.StatementResult, truncated bool, err error) {
-	rs, err := sess.SelectAllRows(ctx, qualified, where, orderBy, maxRows)
+func exportTableData(ctx context.Context, sess *database.Session, qualified, where, orderBy string, maxRows int, args ...any) (res database.StatementResult, truncated bool, err error) {
+	rs, err := sess.SelectAllRows(ctx, qualified, where, orderBy, maxRows, args...)
 	if err != nil {
 		return database.StatementResult{}, false, err
 	}

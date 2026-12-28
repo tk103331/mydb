@@ -83,7 +83,9 @@ wait_cmd() {
 wait_log() {
   local name="$1" pattern="$2"
   for i in $(seq 1 120); do
-    if docker logs "$name" 2>&1 | grep -q "$pattern"; then
+    # Read the entire log. With pipefail, grep -q can otherwise cause Docker
+    # to exit with SIGPIPE after a successful match on a busy server.
+    if docker logs "$name" 2>&1 | grep -F "$pattern" >/dev/null; then
       echo "    $name ready"
       return 0
     fi

@@ -15,6 +15,7 @@ type ColumnDef struct {
 	Primary       bool
 	AutoIncrement bool
 	Default       string
+	Comment       string
 }
 
 // CreateTableSQL builds a CREATE TABLE statement for kind from column

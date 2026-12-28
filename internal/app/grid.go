@@ -32,20 +32,26 @@ func (g *gridState) columnName(id string) string {
 	return g.res.Columns[idx]
 }
 
-// prepare binds the grid to a new result set, resetting selection and
-// column widths.
-func (g *gridState) prepare(res *database.ResultSet, first int) {
+func (g *gridState) bindRows(res *database.ResultSet, first int) {
 	g.res = res
 	g.first = first
 	g.row = -1
 	g.rows.Clear()
 	g.list.Cells = ui.ColumnRange{}
+	if res != nil {
+		g.list.ScrollTo(0, ui.Start)
+	}
+}
+
+// prepare binds the grid to a new result set, resetting selection and
+// column widths.
+func (g *gridState) prepare(res *database.ResultSet, first int) {
+	g.bindRows(res, first)
 	if res == nil {
 		g.cols = nil
 		g.colByID = map[string]int{}
 		return
 	}
-	g.list.ScrollTo(0, ui.Start)
 	g.colByID = map[string]int{}
 	cols := make([]ui.TableColumn, 0, len(res.Columns)+1)
 	cols = append(cols, ui.TableColumn{
@@ -208,6 +214,26 @@ func (g *gridState) clipboardTSV() string {
 	return b.String()
 }
 
+// The result toolbar copies the visible rows with headers when no cells
+// are selected. Keyboard copy still only copies the selection.
+func (g *gridState) resultTSV() string {
+	if len(g.selectedRows()) != 0 {
+		return g.clipboardTSV()
+	}
+	var out strings.Builder
+	for i, col := range g.res.Columns {
+		if i > 0 {
+			out.WriteByte('\t')
+		}
+		out.WriteString(sanitizeTSVCell(col))
+	}
+	for i := range g.res.Rows {
+		out.WriteByte('\n')
+		out.WriteString(g.rowTSV(i))
+	}
+	return out.String()
+}
+
 func (g *gridState) rowTSV(row int) string {
 	if g.res == nil || row < 0 || row >= len(g.res.Rows) {
 		return ""
@@ -222,12 +248,17 @@ func (g *gridState) rowTSV(row int) string {
 // gridOpts tunes how a grid behaves.
 type gridOpts struct {
 	editable  bool
+	cellState func(row, dataCol int) int
 	onEdit    func(row, dataCol int)
 	emptyText string
-	editLabel string               // context menu label for editing; defaults to "Edit Cell…"
-	sortable  bool                 // clicking a Sortable header updates g.sort
-	onSort    func(ui.SortOrder)   // called when the user picks a new sort
+	editLabel string             // context menu label for editing; defaults to "Edit Cell…"
+	sortable  bool               // clicking a Sortable header updates g.sort
+	onSort    func(ui.SortOrder) // called when the user picks a new sort
+	onFilter  func(database.Condition)
 	insertSQL func(row int) string // when set, the cell menu offers Copy as INSERT
+	onPaste   func(row, dataCol int, text string)
+	bulkEdit  func(rows []int, dataCol int)
+	extraMenu func(m *ui.Menu, row, dataCol int)
 }
 
 // gridView builds the table for g, handling copy shortcuts and cell menus.
@@ -243,15 +274,15 @@ func (a *App) gridView(c *ui.Context, g *gridState, opts gridOpts) ui.Element {
 		if msg == "" {
 			msg = a.T("no_rows")
 		}
-		return ui.Column(c).Center().Children(func() {
-			ui.Text(c, msg).FontSize(13).TextColor(t.TextMuted)
+		return ui.Column(c).Children(func() {
+			emptyState(c, icRows, msg, "")
 		})
 	}
 	g.list.Key = func(i int) any { return i }
 	g.list.Selected = &g.row
 	g.list.Selection = &g.rows
 	g.list.CellSelect = true
-	g.list.RowHeight = 28
+	g.list.RowHeight = 30
 	if opts.sortable {
 		g.list.Sort = &g.sort
 	} else {
@@ -261,22 +292,36 @@ func (a *App) gridView(c *ui.Context, g *gridState, opts gridOpts) ui.Element {
 		g.cols[i].Sortable = opts.sortable && g.cols[i].ID != "#r"
 	}
 	prevSort := g.sort
-	g.list.Label = func(i int) string { return fmt.Sprintf("Row %d", g.first+i) }
+	g.list.Label = func(i int) string { return a.Tf("grid_row", g.first+i) }
 	g.list.CellsStyle = ui.CellsStyle{
 		Cell:     t.Accent.Alpha(0.22),
 		CellText: t.Text,
 		Row:      t.Accent.Alpha(0.09),
-		Stripe:   t.Text.Alpha(0.035),
+		Stripe:   t.Surface.Mix(t.Text, 0.02).Alpha(0.46),
 	}
 	g.list.CellMenu = func(m *ui.Menu, row, col int) {
 		dataCol := col - 1
 		canCell := row >= 0 && row < len(res.Rows) && dataCol >= 0 && dataCol < len(res.Columns)
 		if canCell {
+			if m.Item(a.T("inspect_row")).Chosen() {
+				a.inspectRow(g, row)
+			}
+			v := res.Rows[row][dataCol]
+			if opts.onFilter != nil && !v.Binary && m.Item(a.T("filter_cell")).Chosen() {
+				rule := database.Condition{Column: res.Columns[dataCol], Operator: "=", Value: v.Text}
+				if v.Null {
+					rule.Operator, rule.Value = "IS NULL", ""
+				}
+				opts.onFilter(rule)
+			}
 			if m.Item(a.T("copy_cell")).Chosen() {
 				c.WriteClipboard(tsvValue(res.Rows[row][dataCol]))
 			}
 			if m.Item(a.T("copy_row")).Chosen() {
 				c.WriteClipboard(g.rowTSV(row))
+			}
+			if m.Item(a.T("copy_row_json")).Chosen() {
+				a.copyRowJSON(c, res, row)
 			}
 			if opts.insertSQL != nil {
 				if m.Item(a.T("copy_insert")).Chosen() {
@@ -291,13 +336,21 @@ func (a *App) gridView(c *ui.Context, g *gridState, opts gridOpts) ui.Element {
 				c.WriteClipboard(text)
 			}
 		}
+		if opts.extraMenu != nil && canCell {
+			opts.extraMenu(m, row, dataCol)
+		}
+		if opts.editable && opts.bulkEdit != nil && canCell {
+			if m.Item(a.T("bulk_edit_cells") + "…").Chosen() {
+				opts.bulkEdit(g.selectedRows(), dataCol)
+			}
+		}
 		if opts.editable && opts.onEdit != nil && canCell {
 			m.Separator()
 			label := opts.editLabel
 			if label == "" {
 				label = a.T("edit_cell_title") + "…"
 			}
-			if m.Item(label).Tooltip("Double-click or press Enter").Chosen() {
+			if m.Item(label).Tooltip(a.T("grid_edit_hint")).Chosen() {
 				opts.onEdit(row, dataCol)
 			}
 		}
@@ -305,11 +358,29 @@ func (a *App) gridView(c *ui.Context, g *gridState, opts gridOpts) ui.Element {
 
 	table := ui.Table(c, &g.list, g.cols, len(res.Rows), func(row, col int) {
 		if col == 0 {
-			ui.Textf(c, "%d", g.first+row).FontSize(11.5).TextColor(t.TextMuted)
+			el := ui.Textf(c, "%d", g.first+row).FontSize(11.5).TextColor(t.TextMuted)
+			if opts.cellState != nil {
+				switch opts.cellState(row, -1) {
+				case 2:
+					el.TextColor(t.Danger).Strikethrough()
+				case 3:
+					el.TextColor(t.Success)
+				}
+			}
 			return
 		}
 		v := res.Rows[row][col-1]
 		el := ui.Text(c, v.Display()).FontSize(12.5).SingleLine()
+		if opts.cellState != nil {
+			switch opts.cellState(row, col-1) {
+			case 1:
+				el.TextColor(t.Warning).FontWeight(600)
+			case 2:
+				el.TextColor(t.Danger).Strikethrough()
+			case 3:
+				el.TextColor(t.Success)
+			}
+		}
 		if v.Null {
 			el.TextColor(t.TextMuted).Italic()
 		} else if v.Binary {
@@ -323,6 +394,13 @@ func (a *App) gridView(c *ui.Context, g *gridState, opts gridOpts) ui.Element {
 	if opts.editable && opts.onEdit != nil && table.Submitted() && g.row >= 0 && g.row < len(res.Rows) {
 		if idx, ok := g.colByID[g.list.Cells.Cursor]; ok {
 			opts.onEdit(g.row, idx)
+		}
+	}
+	if g.list.Focused(c) && opts.onPaste != nil && c.Shortcut(ui.Cmd, ui.KeyV) {
+		if idx, ok := g.colByID[g.list.Cells.Cursor]; ok && g.row >= 0 {
+			if text := c.ReadClipboard(); text != "" {
+				opts.onPaste(g.row, idx, text)
+			}
 		}
 	}
 	if g.list.Focused(c) && c.Shortcut(ui.Cmd, ui.KeyC) {

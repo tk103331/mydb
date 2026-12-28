@@ -28,14 +28,15 @@ const (
 
 // Tab is one open tab. Exactly one of Query and Table is set, by Kind.
 type Tab struct {
-	ID       string
-	Kind     TabKind
-	Title    string
-	Query    *QueryTab
-	Table    *TableTab
-	Redis    *RedisKeyTab
-	RedisCmd *RedisConsoleTab
-	Mongo    *MongoTab
+	ID            string
+	Kind          TabKind
+	Title         string
+	pinned, named bool
+	Query         *QueryTab
+	Table         *TableTab
+	Redis         *RedisKeyTab
+	RedisCmd      *RedisConsoleTab
+	Mongo         *MongoTab
 }
 
 func (t *Tab) connID() string {
@@ -56,18 +57,31 @@ func (t *Tab) connID() string {
 
 // QueryTab is a SQL editor and its results.
 type QueryTab struct {
-	connID      string
-	ed          *editor.State
-	running     bool
-	cancel      context.CancelFunc
-	exec        *database.ExecResult
-	resultIdx   int // index into exec.Results, or -1
-	grid        gridState
-	gridFor     *database.StatementResult
-	filePath    string // "" for an untitled query
-	explainPlan bool   // the shown result is an execution plan, not query rows
-	focusEditor bool
-	seq         int
+	worker            *database.EditorSession
+	tx                database.TxState
+	controlling       bool
+	connID            string
+	ed                *editor.State
+	running           bool
+	cancel            context.CancelFunc
+	exec              *database.ExecResult
+	resultIdx         int // index into exec.Results, or -1
+	grid              gridState
+	gridFor           *database.StatementResult
+	orderedRows       [][]database.Value
+	resultFilter      string
+	filePath          string // "" for an untitled query
+	fileDigest        string
+	checkDiskBaseline bool
+	checkedVersion    uint64
+	pendingPath       string
+	draftVersion      uint64
+	draftDue          time.Time
+	saving            bool
+	explainPlan       bool // the shown result is an execution plan, not query rows
+	focusEditor       bool
+	pendingHistory    *store.HistoryEntry
+	seq               int
 }
 
 // TableTab is a paged view of one table, with a structure sub-view.
@@ -76,12 +90,22 @@ type TableTab struct {
 	subview               int // 0 data, 1 structure
 
 	page          int
+	pageInput     string
+	hasNext       bool
+	cancelPage    context.CancelFunc
+	cancelCount   context.CancelFunc
+	countSeq      int
+	waitingSchema bool
+	changes       []stagedChange
+	originalRows  map[int][]database.Value
+	applying      bool
 	pageSize      int
 	pageSizeStr   string
 	sortCol       string // column name to ORDER BY, "" for primary key order
 	sortDesc      bool
 	filter        string
 	appliedFilter string
+	visual        database.Filter
 	total         int64
 	totalKnown    bool
 	rows          *database.ResultSet
@@ -159,6 +183,12 @@ func (a *App) newSQLEditor(text, connID string) *editor.State {
 			{Mods: ui.Cmd | ui.Shift, Key: ui.KeyEnter, Command: editor.NoCommand},
 		},
 	}
+	st.Font.Size, st.SoftWrap = float32(a.editorSize), a.softWrap
+	a.bindSQLCompletion(st, connID)
+	return st
+}
+
+func (a *App) bindSQLCompletion(st *editor.State, connID string) {
 	st.OnCompletion = func(r editor.CompletionRequest) {
 		text := st.Buffer.String()
 		if r.Offset < 0 || r.Offset > len(text) {
@@ -169,7 +199,6 @@ func (a *App) newSQLEditor(text, connID string) *editor.State {
 			st.ShowCompletions(r.Offset-len(r.Prefix), items)
 		}
 	}
-	return st
 }
 
 func (a *App) nextTabID() string {
@@ -185,6 +214,14 @@ func (a *App) newQueryTab(connID string) *Tab {
 	if connID == "" && len(a.order) > 0 {
 		connID = a.order[0]
 	}
+	return a.openSavedSQL(connID, "")
+}
+
+// A removed connection must never silently redirect saved SQL to another database.
+func (a *App) openSavedSQL(connID, sql string) *Tab {
+	if !a.sqlConnection(connID) {
+		connID = ""
+	}
 	a.querySeq++
 	tab := &Tab{
 		ID:    a.nextTabID(),
@@ -192,7 +229,7 @@ func (a *App) newQueryTab(connID string) *Tab {
 		Title: a.Tf("query_tab_title", a.querySeq),
 		Query: &QueryTab{
 			connID:    connID,
-			ed:        a.newSQLEditor("", connID),
+			ed:        a.newSQLEditor(sql, connID),
 			resultIdx: -1,
 		},
 	}
@@ -204,17 +241,62 @@ func (a *App) newQueryTab(connID string) *Tab {
 }
 
 func (a *App) newQueryTabWithSQL(connID, sql string) *Tab {
-	tab := a.newQueryTab(connID)
-	tab.Query.ed.Buffer.Reset(sql)
-	tab.Query.focusEditor = true
-	a.persistSession()
-	return tab
+	if connID == "" {
+		connID = a.selectedConn
+	}
+	return a.openSavedSQL(connID, sql)
 }
 
-// newQueryTabForSelected opens a query tab for the selected connection, or
-// asks for a new connection when none is selected.
+func (a *App) duplicateQuery(tab *Tab) {
+	if tab != nil && tab.Query != nil {
+		a.openSavedSQL(tab.Query.connID, tab.Query.ed.Buffer.String())
+	}
+}
+
+func (a *App) sqlConnection(id string) bool {
+	c := a.conns[id]
+	return c != nil && !c.isMongo() && !c.isRedis()
+}
+
+func (a *App) switchQueryConnection(q *QueryTab, id string) {
+	if q != nil && q.tx.Active {
+		a.notify(a.T("finish_tx"))
+		return
+	}
+	if q == nil || q.running || id == q.connID || !a.sqlConnection(id) {
+		return
+	}
+	a.rebindQuery(q, id)
+	q.focusEditor = true
+	a.persistSession()
+	if conn := a.conns[id]; conn.status == ConnIdle || conn.status == ConnError {
+		a.connect(conn)
+	}
+}
+
+func (a *App) rebindQuery(q *QueryTab, id string) {
+	a.releaseEditor(q)
+	if q.cancel != nil {
+		q.cancel()
+	}
+	q.running, q.cancel = false, nil
+	q.seq++
+	q.connID, q.exec, q.resultIdx, q.explainPlan = id, nil, -1, false
+	q.resetResultGrid()
+	q.ed.ShowCompletions(-1, nil)
+	a.bindSQLCompletion(q.ed, id)
+}
+
+// With the sidebar hidden, use the connection visible in the status bar.
+func (a *App) newTabConnection() *Conn {
+	if tab := a.activeTabRef(); a.sidebarHidden && tab != nil {
+		return a.conns[tab.connID()]
+	}
+	return a.selected()
+}
+
 func (a *App) newQueryTabForSelected() {
-	conn := a.selected()
+	conn := a.newTabConnection()
 	if conn == nil {
 		a.openConnDialog("")
 		return
@@ -224,14 +306,26 @@ func (a *App) newQueryTabForSelected() {
 		return
 	}
 	if conn.isMongo() {
+		if a.sidebarHidden {
+			a.toggleSidebar()
+		}
+		a.setSelected(conn.cfg.ID)
+		if conn.status == ConnIdle {
+			a.connect(conn)
+		}
 		a.notify(a.T("mongo_no_query_tab"))
 		return
 	}
-	a.newQueryTab(a.selectedConn)
+	a.newQueryTab(conn.cfg.ID)
 }
 
 // closeTab closes a tab, cancelling its query when it is running.
 func (a *App) closeTab(id string) {
+	a.removeTab(id)
+	a.persistSession()
+}
+
+func (a *App) removeTab(id string) {
 	idx := -1
 	for i, t := range a.tabs {
 		if t.ID == id {
@@ -243,11 +337,21 @@ func (a *App) closeTab(id string) {
 		return
 	}
 	t := a.tabs[idx]
+	a.rememberClosed(t)
+	if t.Query != nil {
+		a.releaseEditor(t.Query)
+	}
+	if t.Table != nil {
+		t.Table.stopReads()
+	}
 	if t.Query != nil && t.Query.cancel != nil {
 		t.Query.cancel()
 	}
 	if a.cellEdit != nil && a.cellEdit.tabID == id {
 		a.cellEdit = nil
+	}
+	if a.filterDialog != nil && a.filterDialog.tabID == id {
+		a.filterDialog = nil
 	}
 	if a.rowAdd != nil && a.rowAdd.tabID == id {
 		a.rowAdd = nil
@@ -278,7 +382,6 @@ func (a *App) closeTab(id string) {
 			a.activeTab = ""
 		}
 	}
-	a.persistSession()
 }
 
 // requestCloseTab closes a tab, asking first when its SQL has unsaved
@@ -288,14 +391,38 @@ func (a *App) requestCloseTab(id string) {
 	if tab == nil {
 		return
 	}
+	if tab.Query == nil && tab.Table != nil && len(tab.Table.changes) > 0 {
+		if tab.Table.applying {
+			a.notify(a.T("table_loading"))
+			return
+		}
+		a.confirm = &Confirm{Title: a.T("close_pending_title"), Body: a.Tf("close_pending_body", len(tab.Table.changes)),
+			Buttons: []string{a.T("cancel"), a.T("close_discard")}, Destructive: true,
+			OnConfirm: func() {
+				if t := a.findTab(id); t != nil && t.Table != nil {
+					t.Table.clearChanges()
+					a.closeTab(id)
+				}
+			}}
+		return
+	}
 	if tab.Query != nil {
+		if tab.Query.tx.Active || tab.Query.controlling {
+			a.notify(a.T("finish_tx"))
+			return
+		}
+		if tab.Query.saving {
+			a.notify(a.T("saving_query"))
+			return
+		}
 		buf := tab.Query.ed.Buffer
-		if buf.Modified() && strings.TrimSpace(buf.String()) != "" {
+		if tab.Query.modified() && (tab.Query.filePath != "" || strings.TrimSpace(buf.String()) != "") {
 			title := tab.Title
 			a.confirm = &Confirm{
 				Title:       a.Tf("close_dirty_title", title),
 				Body:        a.T("close_dirty_body"),
-				Buttons:     []string{a.T("cancel"), a.T("close_discard")},
+				Buttons:     []string{a.T("cancel"), a.T("save_close"), a.T("close_discard")},
+				OnAlternate: func() { a.saveQuery(a.findTab(id), false, true) },
 				Destructive: true,
 				OnConfirm:   func() { a.closeTab(id) },
 			}
@@ -313,6 +440,15 @@ func (a *App) openTableTab(connID, ns, name string) *Tab {
 			return t
 		}
 	}
+	tab := a.makeTableTab(connID, ns, name)
+	a.tabs = append(a.tabs, tab)
+	a.activeTab = tab.ID
+	a.persistSession()
+	a.reloadTable(tab, true)
+	return tab
+}
+
+func (a *App) makeTableTab(connID, ns, name string) *Tab {
 	title := name
 	if conn := a.conns[connID]; conn != nil && ns != "" {
 		if kind := databaseKindOf(conn.cfg); kind != database.SQLite {
@@ -333,10 +469,6 @@ func (a *App) openTableTab(connID, ns, name string) *Tab {
 			pageSizeStr: strconv.Itoa(a.defaultPageSize),
 		},
 	}
-	a.tabs = append(a.tabs, tab)
-	a.activeTab = tab.ID
-	a.persistSession()
-	a.reloadTable(tab, true)
 	return tab
 }
 
@@ -356,10 +488,61 @@ func (a *App) reloadTable(tab *Tab, resetPage bool) {
 	if tab == nil || tab.Table == nil {
 		return
 	}
-	tt := tab.Table
-	if resetPage {
-		tt.page = 0
+	if len(tab.Table.changes) > 0 && !tab.Table.applying {
+		a.notify(a.T("pending_changes_block"))
+		return
 	}
+	if resetPage {
+		tab.Table.page = 0
+	}
+	tab.Table.stopCount()
+	tab.Table.total, tab.Table.totalKnown = 0, false
+	a.loadPage(tab)
+}
+
+func (tt *TableTab) stopCount() {
+	tt.countSeq++
+	if tt.cancelCount != nil {
+		tt.cancelCount()
+		tt.cancelCount = nil
+	}
+}
+
+func (tt *TableTab) stopReads() {
+	tt.stopCount()
+	tt.seq++
+	if tt.cancelPage != nil {
+		tt.cancelPage()
+		tt.cancelPage = nil
+	}
+	tt.loading = false
+	tt.waitingSchema = false
+	tt.ddlSeq++
+	tt.ddlLoading = false
+	tt.ddlFor = ""
+}
+
+func (tt *TableTab) waitForSchema() {
+	tt.stopReads()
+	tt.loading, tt.waitingSchema = true, true
+	tt.rows, tt.errMsg, tt.ddl = nil, "", ""
+	tt.grid.prepare(nil, 0)
+}
+
+// Page and sort changes keep the count for the same filter. Refreshes,
+// edits and filter changes go through reloadTable to invalidate it.
+func (a *App) loadPage(tab *Tab) {
+	tt := tab.Table
+	if len(tt.changes) > 0 {
+		a.notify(a.T("pending_changes_block"))
+		return
+	}
+	if tt.cancelPage != nil {
+		tt.cancelPage()
+		tt.cancelPage = nil
+	}
+	tt.seq++
+	tt.pageInput = strconv.Itoa(tt.page + 1)
 	tt.ddlFor = ""
 	conn := a.conns[tt.connID]
 	if conn == nil || conn.sess == nil {
@@ -368,66 +551,104 @@ func (a *App) reloadTable(tab *Tab, resetPage bool) {
 		return
 	}
 	meta := a.tableOf(conn, tt.ns, tt.tableName)
+	if conn.loadingSchema && (tt.waitingSchema || meta == nil) {
+		tt.waitForSchema()
+		return
+	}
 	if meta == nil {
+		tt.stopCount()
 		tt.loading = false
 		tt.errMsg = a.Tf("table_missing", tt.tableName)
 		tt.rows = nil
 		tt.grid.prepare(nil, 0)
 		return
 	}
-	tt.seq++
 	seq := tt.seq
 	tt.loading = true
 	tt.errMsg = ""
 	sess := conn.sess
 	kind := databaseKindOf(conn.cfg)
 	qualified := meta.Qualified(kind)
-	where := tt.appliedFilter
-	orderBy := sess.OrderByPrimaryKey(meta.PrimaryKey)
-	if tt.sortCol != "" {
-		dir := "ASC"
-		if tt.sortDesc {
-			dir = "DESC"
-		}
-		orderBy = kind.QuoteIdent(tt.sortCol) + " " + dir
-		// Tie-break with the primary key so paging stays stable.
-		for _, pk := range meta.PrimaryKey {
-			if pk != tt.sortCol {
-				orderBy += ", " + kind.QuoteIdent(pk) + " ASC"
-			}
-		}
+	where, args, err := tt.visual.Predicate(kind, meta, tt.appliedFilter)
+	if err != nil {
+		tt.stopCount()
+		tt.loading, tt.totalKnown, tt.rows = false, false, nil
+		tt.errMsg = a.Tf("table_load_failed", err.Error())
+		tt.grid.prepare(nil, 0)
+		return
 	}
+	if col, _ := meta.Column(tt.sortCol); tt.sortCol != "" && col == nil && len(meta.Columns) > 0 {
+		tt.sortCol, tt.sortDesc = "", false
+	}
+	orderBy := tt.orderBy(sess, meta)
 	limit, offset := tt.pageSize, tt.page*tt.pageSize
 	tabID := tab.ID
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	tt.cancelPage = cancel
+	current := func() bool { return a.findTab(tabID) == tab && a.conns[tt.connID] == conn && conn.sess == sess }
 	a.runAsync(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
-		res, err := sess.SelectRows(ctx, qualified, where, orderBy, limit, offset)
-		var total int64
-		totalKnown := false
-		if err == nil {
-			if n, cerr := sess.CountRows(ctx, qualified, where); cerr == nil {
-				total, totalKnown = n, true
-			}
-		}
+		res, err := sess.SelectRows(ctx, qualified, where, orderBy, limit+1, offset, args...)
 		a.post(func() {
-			t2 := a.findTab(tabID)
-			if t2 == nil || t2.Table == nil || t2.Table.seq != seq {
+			if !current() || tt.seq != seq {
 				return
 			}
-			t2.Table.loading = false
+			tt.loading, tt.cancelPage = false, nil
 			if err != nil {
-				t2.Table.errMsg = a.Tf("table_load_failed", err.Error())
-				t2.Table.rows = nil
-				t2.Table.grid.prepare(nil, 0)
+				tt.stopCount()
+				tt.errMsg = a.Tf("table_load_failed", err.Error())
+				tt.rows = nil
+				tt.grid.prepare(nil, 0)
 				a.invalidate()
 				return
 			}
-			t2.Table.rows = res
-			t2.Table.total = total
-			t2.Table.totalKnown = totalKnown
-			t2.Table.grid.prepare(res, t2.Table.page*t2.Table.pageSize+1)
+			if len(res.Rows) == 0 && offset > 0 {
+				a.notify(a.T("page_gone"))
+				a.reloadTable(tab, true)
+				return
+			}
+			tt.hasNext = len(res.Rows) > limit
+			if tt.hasNext {
+				res.Rows[limit] = nil
+				res.Rows = res.Rows[:limit:limit]
+				if tt.total <= int64(offset+limit) {
+					tt.totalKnown = false
+				}
+			} else {
+				tt.stopCount()
+				tt.total, tt.totalKnown = int64(offset+len(res.Rows)), true
+			}
+			tt.rows = res
+			tt.grid.prepare(res, offset+1)
+			tt.grid.sort = ui.SortOrder{}
+			for i, col := range res.Columns {
+				if col == tt.sortCol && col != "" {
+					tt.grid.sort = ui.SortOrder{Column: "c" + strconv.Itoa(i), Descending: tt.sortDesc}
+					break
+				}
+			}
 			a.invalidate()
+			if tt.totalKnown || tt.cancelCount != nil {
+				return
+			}
+			// Count separately so slow scans cannot hold up rendering this page.
+			countCtx, stop := context.WithTimeout(context.Background(), 45*time.Second)
+			tt.cancelCount = stop
+			generation := tt.countSeq
+			a.runAsync(func() {
+				defer stop()
+				total, countErr := sess.CountRows(countCtx, qualified, where, args...)
+				a.post(func() {
+					if !current() || tt.countSeq != generation {
+						return
+					}
+					tt.cancelCount = nil
+					if countErr == nil && tt.rows != nil && total > int64(tt.grid.first-1+len(tt.rows.Rows)) {
+						tt.total, tt.totalKnown = total, true
+					}
+					a.invalidate()
+				})
+			})
 		})
 	})
 }

@@ -9,41 +9,17 @@ import (
 	"mydb/internal/database"
 )
 
-func kindColor(k database.Kind) ui.Color {
-	switch k {
-	case database.MySQL:
-		return ui.Hex("#d97706")
-	case database.MariaDB:
-		return ui.Hex("#0369a1")
-	case database.Postgres:
-		return ui.Hex("#4f46e5")
-	case database.ClickHouse:
-		return ui.Hex("#eab308")
-	case database.SQLServer:
-		return ui.Hex("#b91c1c")
-	case database.Oracle:
-		return ui.Hex("#ea580c")
-	case database.CockroachDB:
-		return ui.Hex("#7c3aed")
-	case database.TiDB:
-		return ui.Hex("#e11d48")
-	case database.MongoDB:
-		return ui.Hex("#10b981")
-	case database.Redis:
-		return ui.Hex("#dc382d")
-	default:
-		return ui.Hex("#0891b2")
-	}
-}
-
 func (a *App) sidebar(c *ui.Context) {
 	t := c.Theme()
 	col := ui.Column(c).FillHeight().Background(t.Surface)
 	col.Children(func() {
-		head := ui.Row(c).Height(44).Shrink(0).Padding(0, 12, 0, 8).Gap(6).AlignItems(ui.Center)
+		head := ui.Row(c).Height(42).Shrink(0).Padding(0, 10, 0, 14).Gap(7).AlignItems(ui.Center)
 		head.Children(func() {
-			ui.Text(c, a.T("connections")).FontSize(12).FontWeight(600).TextColor(t.TextMuted).Grow(1)
-			a.iconButton(c, icPlus, a.T("new_connection"), func() { a.openConnDialog("") }).Tooltip(a.T("new_connection") + "  ⌘⇧N")
+			ui.Text(c, a.T("connections")).FontSize(12.5).FontWeight(650)
+			ui.Textf(c, "%d", len(a.order)).FontSize(11).TextColor(t.TextMuted).Padding(2, 6).Radius(6).Background(t.SurfaceHover)
+			ui.Spacer(c)
+			a.iconButton(c, icSearch, a.T("quick_open"), a.showQuickOpen).Tooltip(a.T("quick_open") + "  " + ui.ShortcutText(ui.Cmd, ui.KeyP))
+			a.iconButton(c, icPlus, a.T("new_connection"), func() { a.openConnDialog("") }).Tooltip(a.T("new_connection") + "  " + ui.ShortcutText(ui.Cmd|ui.Shift, ui.KeyN))
 		})
 
 		a.connectionList(c)
@@ -110,15 +86,13 @@ func (a *App) connectionList(c *ui.Context) {
 func (a *App) connectionRow(c *ui.Context, conn *Conn) {
 	t := c.Theme()
 	kind := databaseKindOf(conn.cfg)
-	row := ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(6, 8)
+	row := ui.Row(c).Gap(9).AlignItems(ui.Center).Padding(7, 8)
 	row.Children(func() {
 		a.statusDot(c, conn, 8)
-		badge := ui.Box(c).Size(26, 18).Radius(5).Shrink(0).Center().Background(kindColor(kind).Alpha(0.16))
-		badge.Children(func() {
-			ui.Text(c, kind.Short()).FontSize(9).FontWeight(700).TextColor(kindColor(kind))
-		})
-		ui.Column(c).Grow(1).Gap(1).Children(func() {
-			ui.Text(c, conn.cfg.Name).FontSize(13).FontWeight(500).SingleLine()
+		engineIcon(c, kind, 24).Tooltip(kind.Label())
+		a.safetyBadges(c, conn)
+		ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
+			ui.Text(c, conn.cfg.Name).FontSize(13).FontWeight(550).SingleLine().Tooltip(conn.cfg.Name)
 			sub := kind.Label()
 			if kind == database.SQLite {
 				if base := filepath.Base(conn.cfg.File); base != "" && base != "." {
@@ -133,13 +107,9 @@ func (a *App) connectionRow(c *ui.Context, conn *Conn) {
 			case ConnConnecting:
 				sub = a.T("connecting")
 			}
-			ui.Text(c, sub).FontSize(10.5).TextColor(t.TextMuted).SingleLine()
+			ui.Text(c, sub).FontSize(11).TextColor(t.TextMuted).SingleLine().Tooltip(sub)
 		})
-		edit := ui.Button(c, "").Padding(3, 4).Radius(5).Height(24).MinWidth(24).
-			Label(a.T("edit_connection")).Tooltip(a.T("edit_connection"))
-		edit.Children(func() {
-			ui.Icon(c, icEdit).Size(13, 13).TextColor(t.TextMuted)
-		})
+		edit := quietButton(c, icEdit, a.T("edit_connection"), 24, 14)
 		if edit.Clicked() {
 			a.openConnDialog(conn.cfg.ID)
 		}
@@ -164,10 +134,16 @@ func (a *App) connectionRow(c *ui.Context, conn *Conn) {
 		switch conn.status {
 		case ConnReady:
 			if m.Item(a.T("reconnect")).Chosen() {
+				if a.protectedWork(conn.cfg.ID) {
+					return
+				}
 				a.disconnect(conn)
 				a.connect(conn)
 			}
 			if m.Item(a.T("disconnect")).Chosen() {
+				if a.protectedWork(conn.cfg.ID) {
+					return
+				}
 				a.disconnect(conn)
 			}
 		case ConnIdle, ConnError:
@@ -187,6 +163,18 @@ func (a *App) connectionRow(c *ui.Context, conn *Conn) {
 				}
 			}
 		}
+		if m.Item(a.T("objects_menu") + "…").Disabled(conn.sess == nil).Chosen() {
+			a.openObjectBrowser(conn.cfg.ID, defaultDumpNamespace(conn))
+		}
+		if m.Item(a.T("er_menu") + "…").Disabled(conn.sess == nil).Chosen() {
+			a.openERDiagram(conn.cfg.ID, defaultDumpNamespace(conn))
+		}
+		if databaseKindOf(conn.cfg) != database.SQLite && databaseKindOf(conn.cfg) != database.Oracle {
+			if m.Item(a.T("namespace_create") + "…").Disabled(conn.sess == nil).Chosen() {
+				a.openNamespaceDialog(conn.cfg.ID, "create", "")
+			}
+		}
+		m.Separator()
 		if m.Item(a.T("dump_menu")).Disabled(!a.canDump(conn)).Chosen() {
 			a.openDumpDialog(conn)
 		}
@@ -200,18 +188,18 @@ func (a *App) connectionRow(c *ui.Context, conn *Conn) {
 // schemaPane draws the selected connection's title, status and tree.
 func (a *App) schemaPane(c *ui.Context, conn *Conn) {
 	t := c.Theme()
-	head := ui.Row(c).Padding(4, 12, 0, 8).Gap(4).AlignItems(ui.Center).Shrink(0)
+	head := ui.Row(c).Height(42).Padding(0, 10, 0, 14).Gap(4).AlignItems(ui.Center).Shrink(0)
 	head.Children(func() {
-		ui.Text(c, conn.cfg.Name).FontSize(13.5).FontWeight(650).SingleLine().Grow(1)
+		ui.Text(c, conn.cfg.Name).FontSize(13.5).FontWeight(650).SingleLine().Grow(1).Basis(0).Tooltip(conn.cfg.Name)
 		if conn.status == ConnReady {
 			if conn.isRedis() {
-				a.iconButton(c, icRefresh, a.T("refresh"), func() { a.loadRedisKeys(conn, false) }).Tooltip(a.T("refresh") + "  ⌘R")
-				a.iconButton(c, icTerminal, a.T("redis_console_new"), func() { a.newRedisConsoleTab(conn.cfg.ID) }).Tooltip(a.T("redis_console_new") + "  ⌘T")
+				a.iconButton(c, icRefresh, a.T("refresh"), func() { a.loadRedisKeys(conn, false) }).Tooltip(a.T("refresh") + "  " + ui.ShortcutText(ui.Cmd, ui.KeyR))
+				a.iconButton(c, icTerminal, a.T("redis_console_new"), func() { a.newRedisConsoleTab(conn.cfg.ID) }).Tooltip(a.T("redis_console_new") + "  " + ui.ShortcutText(ui.Cmd, ui.KeyT))
 			} else if conn.isMongo() {
-				a.iconButton(c, icRefresh, a.T("refresh"), func() { a.loadMongoDatabases(conn) }).Tooltip(a.T("refresh") + "  ⌘R")
+				a.iconButton(c, icRefresh, a.T("refresh"), func() { a.loadMongoDatabases(conn) }).Tooltip(a.T("refresh") + "  " + ui.ShortcutText(ui.Cmd, ui.KeyR))
 			} else {
-				a.iconButton(c, icRefresh, a.T("refresh_schema"), func() { a.loadSchema(conn) }).Tooltip(a.T("refresh_schema") + "  ⌘R")
-				a.iconButton(c, icTerminal, a.T("new_query_tab"), func() { a.newQueryTab(conn.cfg.ID) }).Tooltip(a.T("new_query_tab") + "  ⌘T")
+				a.iconButton(c, icRefresh, a.T("refresh_schema"), func() { a.loadSchema(conn) }).Tooltip(a.T("refresh_schema") + "  " + ui.ShortcutText(ui.Cmd, ui.KeyR))
+				a.iconButton(c, icTerminal, a.T("new_query_tab"), func() { a.newQueryTab(conn.cfg.ID) }).Tooltip(a.T("new_query_tab") + "  " + ui.ShortcutText(ui.Cmd, ui.KeyT))
 			}
 		}
 	})
@@ -276,7 +264,7 @@ func (a *App) schemaPane(c *ui.Context, conn *Conn) {
 		})
 	}
 
-	ui.Column(c).Shrink(0).Padding(0, 10, 0, 6).Children(func() {
+	ui.Column(c).Shrink(0).Padding(0, 10, 6, 10).Children(func() {
 		if ui.SearchField(c, &conn.search).Placeholder(a.T("filter_tables")).Label(a.T("filter_tables")).Changed() {
 			conn.treeGen++
 			conn.outline.Generation = conn.treeGen
@@ -353,6 +341,21 @@ func (a *App) schemaOutline(c *ui.Context, conn *Conn, roots []string, children 
 				if m.Item(a.T("new_table_menu")).Disabled(!a.canCreateTable(conn)).Chosen() {
 					a.openNewTableDialog(conn, ns)
 				}
+				if m.Item(a.T("objects_menu") + "…").Chosen() {
+					a.openObjectBrowser(conn.cfg.ID, ns)
+				}
+				if m.Item(a.T("er_menu") + "…").Chosen() {
+					a.openERDiagram(conn.cfg.ID, ns)
+				}
+				if databaseKindOf(conn.cfg) != database.SQLite {
+					if databaseKindOf(conn.cfg) != database.Oracle && m.Item(a.T("namespace_rename")+"…").Disabled(conn.sess == nil).Chosen() {
+						a.openNamespaceDialog(conn.cfg.ID, "rename", ns)
+					}
+					if m.Item(a.T("namespace_drop") + "…").Disabled(conn.sess == nil || conn.cfg.ReadOnly).Chosen() {
+						a.namespaceDlg = &namespaceDialog{connID: conn.cfg.ID, action: "drop", name: ns}
+					}
+				}
+				m.Separator()
 				if m.Item(a.T("copy_name")).Chosen() {
 					c.WriteClipboard(ns)
 				}
@@ -371,14 +374,18 @@ func (a *App) schemaOutline(c *ui.Context, conn *Conn, roots []string, children 
 			ic = icView
 		}
 		ui.Icon(c, ic).Size(13, 13).TextColor(t.TextMuted)
-		label := ui.Text(c, name).FontSize(12.5).SingleLine()
+		label := ui.Row(c).Label(ns + "." + name).Children(func() {
+			ui.Text(c, name).FontSize(12.5).SingleLine()
+		})
 		label.ContextMenu(func(m *ui.Menu) {
 			if m.Item(a.T("open_data")).Chosen() {
 				a.openTableTab(conn.cfg.ID, ns, name)
 			}
 			if m.Item(a.T("open_query")).Chosen() {
-				q := "SELECT * FROM " + databaseKindOf(conn.cfg).QuoteQualified(ns, name) + " LIMIT 100;"
-				a.newQueryTabWithSQL(conn.cfg.ID, q)
+				a.newQueryTabWithSQL(conn.cfg.ID, previewSQL(databaseKindOf(conn.cfg), ns, name))
+			}
+			if !isView && m.Item(a.T("copy_table_menu")+"…").Disabled(conn.sess == nil || conn.cfg.ReadOnly).Chosen() {
+				a.openCopyTable(conn.cfg.ID, ns, name)
 			}
 			if supportsTableOps(conn) {
 				if !isView {
@@ -425,5 +432,17 @@ func (a *App) schemaOutline(c *ui.Context, conn *Conn, roots []string, children 
 	}
 	if el.Changed() || el.Submitted() {
 		openSelected()
+	}
+}
+
+func previewSQL(kind database.Kind, ns, name string) string {
+	table := kind.QuoteQualified(ns, name)
+	switch kind {
+	case database.SQLServer:
+		return "SELECT TOP (100) * FROM " + table + ";"
+	case database.Oracle:
+		return "SELECT * FROM " + table + " FETCH FIRST 100 ROWS ONLY;"
+	default:
+		return "SELECT * FROM " + table + " LIMIT 100;"
 	}
 }

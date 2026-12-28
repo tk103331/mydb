@@ -38,6 +38,16 @@ func (a *App) BuildMenu(lang string) *mygo.Menu {
 	}
 	fileMenu := &mygo.MenuItem{
 		ID: "file", Label: tr("menu_file"), Submenu: []*mygo.MenuItem{
+			{ID: "quick", Label: tr("quick_open"), Accelerator: "CmdOrCtrl+P", Click: click(func() {
+				if a.overlayClosed() {
+					a.showQuickOpen()
+				}
+			})},
+			{ID: "reopen", Label: tr("reopen_tab"), Accelerator: "CmdOrCtrl+Shift+T", Click: click(func() {
+				if a.overlayClosed() {
+					a.reopenTab()
+				}
+			})},
 			{ID: "new-query", Label: tr("menu_new_query"), Accelerator: "CmdOrCtrl+T", Click: click(func() { a.newQueryTabForSelected() })},
 			{ID: "open-sql", Label: tr("menu_open_sql"), Accelerator: "CmdOrCtrl+O", Click: click(func() { a.promptOpenSQLFile() })},
 			{ID: "save-sql", Label: tr("menu_save_sql"), Accelerator: "CmdOrCtrl+S", Click: click(func() { a.saveActiveQuery(false) })},
@@ -48,6 +58,11 @@ func (a *App) BuildMenu(lang string) *mygo.Menu {
 			mygo.Separator(),
 			{ID: "refresh", Label: tr("menu_refresh"), Accelerator: "CmdOrCtrl+R", Click: click(func() { a.refreshActive() })},
 			{ID: "history", Label: tr("menu_history"), Accelerator: "CmdOrCtrl+Shift+H", Click: click(func() { a.openHistory() })},
+			{ID: "library", Label: tr("sql_library"), Accelerator: "CmdOrCtrl+Shift+L", Click: click(func() {
+				if a.overlayClosed() {
+					a.library = &sqlLibrary{}
+				}
+			})},
 		},
 	}
 	return mygo.NewMenu([]*mygo.MenuItem{

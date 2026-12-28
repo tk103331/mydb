@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -41,6 +42,8 @@ type CellEdit struct {
 	ns        string
 	tableName string
 	row       int
+	rows      []int
+	bulk      bool
 	dataCol   int
 	column    string
 	colType   string
@@ -74,33 +77,17 @@ type Confirm struct {
 	Buttons     []string
 	Destructive bool
 	OnConfirm   func()
+	OnCancel    func()
+	OnAlternate func() // middle action in a three-button alert
 }
 
 func kindFromLabel(label string) database.Kind {
-	switch label {
-	case "MySQL":
-		return database.MySQL
-	case "MariaDB":
-		return database.MariaDB
-	case "PostgreSQL":
-		return database.Postgres
-	case "ClickHouse":
-		return database.ClickHouse
-	case "SQL Server":
-		return database.SQLServer
-	case "Oracle":
-		return database.Oracle
-	case "CockroachDB":
-		return database.CockroachDB
-	case "TiDB":
-		return database.TiDB
-	case "MongoDB":
-		return database.MongoDB
-	case "Redis":
-		return database.Redis
-	default:
-		return database.SQLite
+	for _, kind := range database.AllKinds {
+		if kind.Label() == label {
+			return kind
+		}
 	}
+	return database.SQLite
 }
 
 func (a *App) seedConnDialog(cfg store.Connection, editingID, password string) *ConnDialog {
@@ -420,6 +407,9 @@ func (a *App) testConnDialog(dlg *ConnDialog) {
 }
 
 func (a *App) saveConnDialog(dlg *ConnDialog) {
+	if dlg != nil && dlg.editingID != "" && a.protectedWork(dlg.editingID) {
+		return
+	}
 	if dlg.saving || dlg.testing {
 		return
 	}
@@ -462,6 +452,16 @@ func (a *App) applySavedConn(saved store.Connection, isNew bool) {
 	cfg.SSHPassword = ""
 	cfg.SSHPassphrase = ""
 	if existing, ok := a.conns[saved.ID]; ok {
+		// Editing a profile can change the actual server while keeping its ID.
+		for _, tab := range a.tabs {
+			if q := tab.Query; q != nil && q.connID == saved.ID {
+				id := saved.ID
+				if kind := databaseKindOf(cfg); kind == database.MongoDB || kind == database.Redis {
+					id = ""
+				}
+				a.rebindQuery(q, id)
+			}
+		}
 		a.disconnect(existing)
 		existing.cfg = cfg
 		existing.password = pw
@@ -480,6 +480,9 @@ func (a *App) applySavedConn(saved store.Connection, isNew bool) {
 }
 
 func (a *App) askDeleteConn(conn *Conn) {
+	if conn != nil && a.protectedWork(conn.cfg.ID) {
+		return
+	}
 	if conn == nil {
 		return
 	}
@@ -513,16 +516,19 @@ func (a *App) deleteConn(id string) {
 		a.mongoIndex = nil
 	}
 	delete(a.conns, id)
+	a.closed = slices.DeleteFunc(a.closed, func(d closedTab) bool { return d.state.Kind == "table" && d.state.ConnectionID == id })
 	idx := a.orderIndex(id)
 	if idx >= 0 {
 		a.order = append(a.order[:idx], a.order[idx+1:]...)
 	}
-	// Close tabs that were using the connection.
+	// Keep SQL drafts and detach them from the deleted connection.
 	kept := a.tabs[:0]
 	for _, t := range a.tabs {
 		if t.connID() == id {
-			if t.Query != nil && t.Query.cancel != nil {
-				t.Query.cancel()
+			if t.Query != nil {
+				a.rebindQuery(t.Query, "")
+				kept = append(kept, t)
+				continue
 			}
 			if a.activeTab == t.ID {
 				a.activeTab = ""
@@ -561,7 +567,7 @@ func (a *App) connDialog(c *ui.Context) {
 	dlg := a.connDlg
 	t := c.Theme()
 	open := true
-	ui.Modal(c, &open, func() {
+	workspaceDialog(c, &open, func() {
 		ui.Column(c).Width(500).Gap(11).Children(func() {
 			title := a.T("conn_title_new")
 			if dlg.editingID != "" {
@@ -583,8 +589,10 @@ func (a *App) connDialog(c *ui.Context) {
 			// is open; the buttons below stay in place.
 			kind := database.ParseKind(dlg.conn.Kind)
 			_, winH := c.Size()
-			formH := float32(436)
-			if kind != database.SQLite && dlg.sshEnabled {
+			formH := float32(486)
+			if kind == database.SQLite {
+				formH = 254
+			} else if dlg.sshEnabled {
 				formH += 252
 			}
 			if max := winH - 190; formH > max {
@@ -597,11 +605,7 @@ func (a *App) connDialog(c *ui.Context) {
 				ui.Column(c).Gap(11).Children(func() {
 					formField(a.T("conn_type"), func() {
 						kindLabel := dlg.kindLabel
-						var kindLabels []string
-						for _, k := range database.AllKinds {
-							kindLabels = append(kindLabels, k.Label())
-						}
-						sel := ui.Select(c, &kindLabel, kindLabels).Label(a.T("conn_type"))
+						sel := a.engineSelect(c, &kindLabel)
 						if sel.Changed() && kindLabel != dlg.kindLabel {
 							oldKind := kindFromLabel(dlg.kindLabel)
 							newKind := kindFromLabel(kindLabel)
@@ -663,6 +667,10 @@ func (a *App) connDialog(c *ui.Context) {
 
 					formField(a.T("conn_name"), func() {
 						ui.TextInput(c, &dlg.conn.Name).Placeholder(a.T("conn_name_placeholder")).Label(a.T("conn_name"))
+					})
+					ui.Row(c).Gap(22).Children(func() {
+						ui.Checkbox(c, &dlg.conn.Production, a.T("production"))
+						ui.Checkbox(c, &dlg.conn.ReadOnly, a.T("read_only")).Tooltip(a.T("read_only_hint"))
 					})
 
 					browseFile := func(openTitle string, filter []mygo.FileFilter, showHidden bool, apply func(string)) {
@@ -904,7 +912,11 @@ func (a *App) openCellEdit(tab *Tab, row, dataCol int) {
 	}
 	tt := tab.Table
 	conn, meta := a.connectionForTable(tt)
-	if conn == nil || conn.sess == nil || meta == nil || tt.rows == nil {
+	if conn == nil || conn.sess == nil || meta == nil || tt.rows == nil || a.blocked(conn) {
+		return
+	}
+	if tt.applying || tt.inserted(row) || tt.deleted(row) {
+		a.notify(a.T("pending_row_readonly"))
 		return
 	}
 	if row < 0 || row >= len(tt.rows.Rows) || dataCol < 0 || dataCol >= len(tt.rows.Columns) {
@@ -943,6 +955,7 @@ func (a *App) openCellEdit(tab *Tab, row, dataCol int) {
 		pkCols:    pkCols,
 		pkVals:    pkVals,
 	}
+	ce.rows = []int{row}
 	if cm, _ := meta.Column(colName); cm != nil {
 		ce.colType = cm.Type
 		if cm.PrimaryKey || !cm.Nullable {
@@ -968,11 +981,15 @@ func (a *App) cellEditDialog(c *ui.Context) {
 	ce := a.cellEdit
 	t := c.Theme()
 	open := true
-	ui.Modal(c, &open, func() {
+	workspaceDialog(c, &open, func() {
 		ui.Column(c).Width(480).Gap(10).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, icEdit).Size(17, 17).TextColor(t.Accent)
-				ui.Text(c, a.T("edit_cell_title")).FontSize(17).FontWeight(650)
+				title := a.T("edit_cell_title")
+				if ce.bulk {
+					title = a.Tf("bulk_edit_title", len(ce.rows))
+				}
+				ui.Text(c, title).FontSize(17).FontWeight(650)
 			})
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, ce.column).FontSize(12.5).FontWeight(600).TextColor(t.Accent).
@@ -1024,7 +1041,8 @@ func (a *App) saveCellEdit(ce *CellEdit) {
 		ce.errMsg = a.T("cell_null_hint")
 		return
 	}
-	if ce.setNull == ce.orig.Null && (ce.setNull || ce.text == ce.origText) {
+	tab := a.findTab(ce.tabID)
+	if tab == nil || tab.Table == nil {
 		a.cellEdit = nil
 		return
 	}
@@ -1033,44 +1051,88 @@ func (a *App) saveCellEdit(ce *CellEdit) {
 		ce.errMsg = a.T("connection_not_ready")
 		return
 	}
-	target := a.tableOf(conn, ce.ns, ce.tableName)
-	if target == nil {
-		ce.errMsg = a.Tf("table_missing", ce.tableName)
+	if a.blocked(conn) {
+		ce.errMsg = a.T("read_only_hint")
 		return
 	}
-	qualified := target.Qualified(databaseKindOf(conn.cfg))
-	var val any
-	if ce.setNull {
-		val = nil
-	} else {
-		val = ce.text
+	if ce.setNull == ce.orig.Null && (ce.setNull || ce.text == ce.origText) && !ce.bulk {
+		a.cellEdit = nil
+		return
 	}
-	ce.saving = true
-	ce.errMsg = ""
-	sess := conn.sess
-	a.runAsync(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		_, err := sess.UpdateCell(ctx, qualified, ce.column, val, ce.pkCols, ce.pkVals)
-		a.post(func() {
-			if a.cellEdit != ce {
-				return
-			}
-			ce.saving = false
-			if err != nil {
-				ce.errMsg = err.Error()
-				a.invalidate()
-				return
-			}
-			tabID := ce.tabID
-			a.cellEdit = nil
-			a.notify(a.T("cell_updated"))
-			if tab := a.findTab(tabID); tab != nil && tab.Table != nil {
-				a.reloadTable(tab, false)
-			}
-			a.invalidate()
-		})
-	})
+	value := textValue(ce.text)
+	if ce.setNull {
+		value = database.Value{Null: true, Text: "NULL"}
+	}
+	rows := ce.rows
+	if len(rows) == 0 {
+		rows = []int{ce.row}
+	}
+	staged := 0
+	for _, row := range rows {
+		if a.stageUpdate(tab, row, ce.dataCol, value) {
+			staged++
+		}
+	}
+	if staged == 0 {
+		ce.errMsg = a.T("pending_update_none")
+		return
+	}
+	a.cellEdit = nil
+	a.notify(a.Tf("changes_staged", staged))
+	a.invalidate()
+}
+
+func (a *App) openBulkCellEdit(tab *Tab, rows []int, dataCol int) {
+	if tab == nil || tab.Table == nil || len(rows) == 0 {
+		return
+	}
+	tt := tab.Table
+	conn, meta := a.connectionForTable(tt)
+	if conn == nil || conn.sess == nil || meta == nil || a.blocked(conn) {
+		return
+	}
+	if tt.applying {
+		return
+	}
+	var chosen []int
+	for _, row := range rows {
+		if row >= 0 && row < len(tt.rows.Rows) && !tt.inserted(row) && !tt.deleted(row) {
+			chosen = append(chosen, row)
+		}
+	}
+	if len(chosen) == 0 || dataCol < 0 || dataCol >= len(tt.rows.Columns) {
+		a.notify(a.T("pending_row_readonly"))
+		return
+	}
+	column := tt.rows.Columns[dataCol]
+	for _, pk := range meta.PrimaryKey {
+		if pk == column {
+			a.notify(a.T("pending_pk_readonly"))
+			return
+		}
+	}
+	colMeta, _ := meta.Column(column)
+	ce := &CellEdit{
+		tabID: tab.ID, connID: tt.connID, ns: tt.ns, tableName: tt.tableName,
+		row: chosen[0], rows: chosen, bulk: len(chosen) > 1, dataCol: dataCol,
+		column: column, nullable: true,
+	}
+	if colMeta != nil {
+		ce.colType, ce.nullable = colMeta.Type, colMeta.Nullable && !colMeta.PrimaryKey
+	}
+	first := tt.rows.Rows[chosen[0]][dataCol]
+	if ce.bulk {
+		ce.text = ""
+		ce.origText = ""
+		ce.orig = first
+		ce.setNull = false
+	} else {
+		ce.orig = first
+		ce.origText = first.Text
+		ce.text = first.Text
+		ce.setNull = first.Null
+	}
+	a.cellEdit = ce
 }
 
 // ---------------------------------------------------------------------------
@@ -1082,7 +1144,10 @@ func (a *App) openRowAdd(tab *Tab) {
 	}
 	tt := tab.Table
 	conn, meta := a.connectionForTable(tt)
-	if conn == nil || conn.sess == nil || meta == nil || meta.IsView {
+	if conn == nil || conn.sess == nil || meta == nil || meta.IsView || a.blocked(conn) {
+		return
+	}
+	if tt.applying {
 		return
 	}
 	if len(meta.Columns) == 0 {
@@ -1104,7 +1169,7 @@ func (a *App) rowAddDialog(c *ui.Context) {
 	ra := a.rowAdd
 	t := c.Theme()
 	open := true
-	ui.Modal(c, &open, func() {
+	workspaceDialog(c, &open, func() {
 		ui.Column(c).Width(600).Gap(10).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, icPlus).Size(18, 18).TextColor(t.Accent)
@@ -1181,68 +1246,39 @@ func (a *App) saveRowAdd(ra *RowAdd) {
 		ra.errMsg = a.T("connection_not_ready")
 		return
 	}
-	var tab *Tab
-	if t := a.findTab(ra.tabID); t != nil && t.Table != nil {
-		tab = t
+	if a.blocked(conn) {
+		ra.errMsg = a.T("read_only_hint")
+		return
 	}
-	if tab == nil {
+	tab := a.findTab(ra.tabID)
+	if tab == nil || tab.Table == nil {
 		a.rowAdd = nil
 		return
 	}
-	meta := a.tableOf(conn, tab.Table.ns, ra.tableName)
-	if meta == nil {
-		ra.errMsg = a.Tf("table_missing", ra.tableName)
-		return
-	}
-	qualified := meta.Qualified(databaseKindOf(conn.cfg))
 	var cols []string
-	var vals []any
+	var vals []database.Value
 	for i, col := range ra.cols {
 		if i >= len(ra.vals) || i >= len(ra.nulls) {
 			break
 		}
 		if ra.nulls[i] {
 			cols = append(cols, col.Name)
-			vals = append(vals, nil)
+			vals = append(vals, database.Value{Null: true, Text: "NULL"})
 			continue
 		}
 		if strings.TrimSpace(ra.vals[i]) == "" {
-			// Leave the column out so its default (or NULL) applies.
 			continue
 		}
 		cols = append(cols, col.Name)
-		vals = append(vals, ra.vals[i])
+		vals = append(vals, textValue(ra.vals[i]))
 	}
-	ra.saving = true
-	ra.errMsg = ""
-	sess := conn.sess
-	tabID := ra.tabID
-	a.runAsync(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		_, err := sess.InsertRow(ctx, qualified, cols, vals)
-		a.post(func() {
-			if a.rowAdd != ra {
-				return
-			}
-			ra.saving = false
-			if err != nil {
-				ra.errMsg = err.Error()
-				a.invalidate()
-				return
-			}
-			a.rowAdd = nil
-			a.notify(a.T("row_added"))
-			if t2 := a.findTab(tabID); t2 != nil && t2.Table != nil {
-				if t2.Table.totalKnown {
-					newTotal := t2.Table.total + 1
-					t2.Table.page = int((newTotal - 1) / int64(t2.Table.pageSize))
-				}
-				a.reloadTable(t2, false)
-			}
-			a.invalidate()
-		})
-	})
+	if !a.stageInsert(tab, cols, vals) {
+		ra.errMsg = a.T("connection_not_ready")
+		return
+	}
+	a.rowAdd = nil
+	a.notify(a.T("changes_staged_one"))
+	a.invalidate()
 }
 
 func (a *App) askDeleteRows(tab *Tab) {
@@ -1250,81 +1286,20 @@ func (a *App) askDeleteRows(tab *Tab) {
 		return
 	}
 	tt := tab.Table
-	conn, meta := a.connectionForTable(tt)
-	if conn == nil || conn.sess == nil || meta == nil || tt.rows == nil {
+	if tt.applying {
 		return
 	}
-	if !a.tableEditable(conn, meta, tt) {
-		a.notify(a.T("readonly_no_pk"))
+	rows := tt.grid.selectedRows()
+	if len(rows) == 0 {
 		return
 	}
-	rowIdx := tt.grid.selectedRows()
-	if len(rowIdx) == 0 {
-		return
-	}
-	var pkCols []string
-	for _, pk := range meta.PrimaryKey {
-		found := false
-		for _, c := range tt.rows.Columns {
-			if c == pk {
-				found = true
-				break
-			}
-		}
-		if found {
-			pkCols = append(pkCols, pk)
-		}
-	}
-	if len(pkCols) != len(meta.PrimaryKey) {
-		return
-	}
-	var rowsVals [][]database.Value
-	seen := map[int]bool{}
-	for _, ri := range rowIdx {
-		if ri < 0 || ri >= len(tt.rows.Rows) || seen[ri] {
-			continue
-		}
-		seen[ri] = true
-		vals := make([]database.Value, 0, len(pkCols))
-		for _, pk := range pkCols {
-			ci := -1
-			for i, c := range tt.rows.Columns {
-				if c == pk {
-					ci = i
-					break
-				}
-			}
-			if ci < 0 {
-				return
-			}
-			vals = append(vals, tt.rows.Rows[ri][ci])
-		}
-		rowsVals = append(rowsVals, vals)
-	}
-	if len(rowsVals) == 0 {
-		return
-	}
-	n := len(rowsVals)
-	body := a.Tf("delete_rows_body_one", meta.Name)
-	if n > 1 {
-		body = a.Tf("delete_rows_body_many", n, meta.Name)
-	}
-	qualified := meta.Qualified(databaseKindOf(conn.cfg))
-	sess := conn.sess
-	tabID := tab.ID
-	a.confirm = &Confirm{
-		Title:       a.T("delete_rows_title"),
-		Body:        body,
-		Buttons:     []string{a.T("cancel"), a.T("conn_delete_confirm")},
-		Destructive: true,
-		OnConfirm: func() {
-			a.executeDeleteRows(tabID, sess, qualified, pkCols, rowsVals)
-		},
+	if count := a.stageDelete(tab, rows); count > 0 {
+		a.notify(a.Tf("changes_staged", count))
 	}
 }
 
 func (a *App) executeDeleteRows(tabID string, sess *database.Session, qualified string, pkCols []string, rowsVals [][]database.Value) {
-	n := len(rowsVals)
+	// Kept for compatibility with older callers; staged deletes use ApplyTableChanges.
 	a.runAsync(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -1337,11 +1312,7 @@ func (a *App) executeDeleteRows(tabID string, sess *database.Session, qualified 
 			}
 			a.notify(a.Tf("rows_deleted", deleted))
 			if t2 := a.findTab(tabID); t2 != nil && t2.Table != nil {
-				tt := t2.Table
-				if tt.rows != nil && n >= len(tt.rows.Rows) && tt.page > 0 {
-					tt.page--
-				}
-				a.reloadTable(t2, false)
+				a.reloadTable(t2, true)
 			}
 			a.invalidate()
 		})
@@ -1366,6 +1337,14 @@ func (a *App) confirmDialog(c *ui.Context) {
 		return
 	}
 	a.confirm = nil
+	if res == 1 && len(cf.Buttons) == 3 && cf.OnAlternate != nil {
+		cf.OnAlternate()
+		return
+	}
+	if res == 0 && cf.OnCancel != nil {
+		cf.OnCancel()
+		return
+	}
 	if res >= 0 && res == len(cf.Buttons)-1 && cf.OnConfirm != nil {
 		cf.OnConfirm()
 	}
@@ -1373,22 +1352,42 @@ func (a *App) confirmDialog(c *ui.Context) {
 
 func (a *App) openHistory() {
 	a.historyOpen = true
+	a.historyFilter = ""
+	a.historyStatus = 0
 	a.historySel = -1
 	a.historyList = ui.ListState{}
 }
 
+func filterHistory(entries []store.HistoryEntry, text string, status int) []store.HistoryEntry {
+	needle := strings.ToLower(strings.TrimSpace(text))
+	if needle == "" && status == 0 {
+		return entries
+	}
+	var matches []store.HistoryEntry
+	for _, e := range entries {
+		if status == 1 && !e.Success || status == 2 && e.Success {
+			continue
+		}
+		if needle == "" || strings.Contains(strings.ToLower(e.ConnectionName), needle) ||
+			strings.Contains(strings.ToLower(e.Error), needle) || strings.Contains(strings.ToLower(e.SQL), needle) {
+			matches = append(matches, e)
+		}
+	}
+	return matches
+}
+
 func (a *App) historyDialog(c *ui.Context) {
 	t := c.Theme()
-	entries := a.store.History()
+	all := a.store.History()
 	open := true
-	ui.Modal(c, &open, func() {
+	workspaceDialog(c, &open, func() {
 		ui.Column(c).Width(680).Gap(10).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, icClock).Size(18, 18).TextColor(t.Accent)
 				ui.Text(c, a.T("history_title")).FontSize(17).FontWeight(650)
-				ui.Textf(c, "%d", len(entries)).FontSize(12).TextColor(t.TextMuted)
+				ui.Textf(c, "%d", len(all)).FontSize(12).TextColor(t.TextMuted)
 				ui.Spacer(c)
-				clear := ui.Button(c, a.T("history_clear")).Height(28).Padding(3, 10).Disabled(len(entries) == 0)
+				clear := ui.Button(c, a.T("history_clear")).Height(28).Padding(3, 10).Disabled(len(all) == 0 || a.historyFilter != "" || a.historyStatus != 0)
 				if clear.Clicked() {
 					a.confirm = &Confirm{
 						Title:       a.T("history_confirm_clear_title"),
@@ -1405,11 +1404,24 @@ func (a *App) historyDialog(c *ui.Context) {
 					}
 				}
 			})
-			if len(entries) == 0 {
-				ui.Column(c).Height(260).Center().Gap(8).Children(func() {
-					ui.Icon(c, icClock).Size(26, 26).TextColor(t.TextMuted).Opacity(0.6)
-					ui.Text(c, a.T("history_empty")).FontSize(13).TextColor(t.TextMuted)
+			if len(all) != 0 {
+				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+					search := ui.SearchField(c, &a.historyFilter).Grow(1).Basis(0).AutoFocus().Label(a.T("history_search")).Placeholder(a.T("history_search"))
+					old := a.historyStatus
+					ui.Segmented(c, &a.historyStatus, a.T("history_all"), a.T("history_success"), a.T("failed"))
+					if search.Changed() || old != a.historyStatus {
+						a.historySel = -1
+						a.historyList = ui.ListState{}
+					}
 				})
+			}
+			entries := filterHistory(all, a.historyFilter, a.historyStatus)
+			if len(entries) == 0 {
+				msg := a.T("history_empty")
+				if len(all) > 0 {
+					msg = a.T("no_filter_matches")
+				}
+				ui.Column(c).Height(340).Children(func() { emptyState(c, icClock, msg, "") })
 			} else {
 				a.historyList.Key = func(i int) any { return entries[i].ID }
 				a.historyList.Selected = &a.historySel
@@ -1445,6 +1457,10 @@ func (a *App) historyDialog(c *ui.Context) {
 						if m.Item(a.T("copy_sql")).Chosen() {
 							c.WriteClipboard(e.SQL)
 						}
+						if m.Item(a.T("snippet_save")).Chosen() {
+							a.historyOpen = false
+							a.editSnippet(store.Snippet{SQL: e.SQL, ConnectionID: e.ConnectionID})
+						}
 						m.Separator()
 						if m.Item(a.T("delete_entry")).Chosen() {
 							_ = a.store.DeleteHistory(e.ID)
@@ -1466,18 +1482,35 @@ func (a *App) historyDialog(c *ui.Context) {
 }
 
 func (a *App) openHistoryEntry(e store.HistoryEntry) {
-	connID := e.ConnectionID
-	if _, ok := a.conns[connID]; !ok {
-		connID = a.selectedConn
-	}
 	a.historyOpen = false
 	a.historySel = -1
-	a.newQueryTabWithSQL(connID, e.SQL)
+	a.openSavedSQL(e.ConnectionID, e.SQL)
 }
 
 func (a *App) dialogs(c *ui.Context) {
 	if a.connDlg != nil {
 		a.connDialog(c)
+	}
+	if a.objectBrowser != nil {
+		a.objectBrowserDialog(c)
+	}
+	if a.namespaceDlg != nil {
+		a.namespaceDialogView(c)
+	}
+	if a.alterColumnDlg != nil {
+		a.alterColumnDialogView(c)
+	}
+	if a.constraintDlg != nil {
+		a.constraintDialogView(c)
+	}
+	if a.copyDlg != nil {
+		a.tableCopyDialogView(c)
+	}
+	if a.erd != nil {
+		a.erDialogView(c)
+	}
+	if a.changePreview != nil {
+		a.changePreviewDialog(c)
 	}
 	if a.cellEdit != nil {
 		a.cellEditDialog(c)
@@ -1514,6 +1547,21 @@ func (a *App) dialogs(c *ui.Context) {
 	}
 	if a.updateOpen {
 		a.updateDialog(c)
+	}
+	if a.library != nil {
+		a.libraryDialog(c)
+	}
+	if a.rename != nil {
+		a.renameDialog(c)
+	}
+	if a.filterDialog != nil {
+		a.visualFilterDialog(c)
+	}
+	if a.comparison != nil {
+		a.compareDialog(c)
+	}
+	if a.inspector != nil {
+		a.inspectDialog(c)
 	}
 	if a.confirm != nil {
 		a.confirmDialog(c)

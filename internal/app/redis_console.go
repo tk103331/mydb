@@ -54,23 +54,14 @@ func (a *App) redisConsoleView(c *ui.Context, tab *Tab) {
 	t := c.Theme()
 	conn := a.conns[rc.connID]
 
-	bar := ui.Row(c).Height(40).Shrink(0).Padding(0, 10).Gap(8).AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).BorderColor(t.Border)
-	bar.Children(func() {
+	workspaceToolbar(c, tab.Title, func() {
 		if rc.running {
 			ui.Spinner(c).Size(14, 14)
 			ui.Text(c, a.T("running")).FontSize(12.5).TextColor(t.TextMuted)
 		} else {
 			a.toolbarButton(c, icPlay, a.T("run"), true, func() { a.runRedisConsole(tab, rc.text) }).Tooltip(a.T("redis_console_run_tooltip"))
 		}
-		if conn != nil {
-			ui.Box(c).Width(1).Height(18).Background(t.Border).Shrink(0)
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				a.statusDot(c, conn, 7)
-				ui.Text(c, conn.cfg.Name).FontSize(12).TextColor(t.TextMuted).SingleLine()
-				ui.Text(c, "Redis").FontSize(11).TextColor(t.TextMuted).Opacity(0.75).SingleLine()
-			})
-		}
+		a.toolbarConnection(c, conn)
 		ui.Spacer(c)
 		clear := ui.Button(c, a.T("redis_console_clear")).Height(28).Padding(3, 10).Label(a.T("redis_console_clear")).Disabled(len(rc.entries) == 0 || rc.running)
 		if clear.Clicked() && len(rc.entries) > 0 {
@@ -104,11 +95,7 @@ func (a *App) redisConsoleResults(c *ui.Context, tab *Tab) {
 	rc := tab.RedisCmd
 	t := c.Theme()
 	if len(rc.entries) == 0 && !rc.running {
-		ui.Column(c).Grow(1).FillWidth().Center().Gap(8).Padding(24).Children(func() {
-			ui.Icon(c, icTerminal).Size(26, 26).TextColor(t.TextMuted).Opacity(0.7)
-			ui.Text(c, a.T("redis_console_empty_title")).FontSize(14).FontWeight(600)
-			ui.Text(c, a.T("redis_console_empty_body")).FontSize(12.5).TextColor(t.TextMuted).TextAlign(ui.Center).MaxWidth(460)
-		})
+		emptyState(c, icTerminal, a.T("redis_console_empty_title"), a.T("redis_console_empty_body"))
 		return
 	}
 	if rc.follow {
@@ -186,7 +173,14 @@ func (a *App) runRedisConsole(tab *Tab, script string) {
 		a.notify(a.T("nothing_to_run"))
 		return
 	}
-	if risky := destructiveRedisCommand(cmds); risky != "" {
+	if conn.cfg.ReadOnly && !redisReadOnly(cmds) {
+		a.blocked(conn)
+		return
+	}
+	if risky := destructiveRedisCommand(cmds); risky != "" || conn.cfg.Production && !redisReadOnly(cmds) {
+		if risky == "" {
+			risky = database.QuoteRedisCommand(cmds[0])
+		}
 		tabID := tab.ID
 		a.confirm = &Confirm{
 			Title:       a.T("redis_console_danger_title"),

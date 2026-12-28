@@ -420,6 +420,29 @@ func Analyze(stmt string, d Dialect) Info {
 	return info
 }
 
+// ReadOnly is a conservative client-side guard. Database grants are still
+// required for untrusted SQL (in particular, functions can have side effects).
+func ReadOnly(script string, d Dialect) bool {
+	if strings.Contains(script, "/*!") || strings.Contains(strings.ToUpper(script), "/*M!") {
+		return false
+	}
+	stmts := Split(script, d)
+	for _, stmt := range stmts {
+		switch Analyze(stmt, d).Verb {
+		case "SELECT", "SHOW", "DESC", "DESCRIBE", "VALUES", "TABLE":
+		default:
+			return false
+		}
+		for _, w := range topWords(stmt, d, true) {
+			switch w {
+			case "INSERT", "UPDATE", "DELETE", "DROP", "CREATE", "ALTER", "TRUNCATE", "REPLACE", "MERGE", "INTO", "LOCK", "UNLOCK", "CALL", "EXEC", "EXECUTE", "COPY", "ATTACH", "DETACH", "PRAGMA", "SET", "NEXTVAL", "SETVAL", "LOAD_EXTENSION", "OUTFILE", "DUMPFILE":
+				return false
+			}
+		}
+	}
+	return len(stmts) > 0
+}
+
 // HasWord reports whether stmt has the given bare word at any depth.
 func HasWord(stmt string, d Dialect, word string) bool {
 	for _, w := range topWords(stmt, d, true) {

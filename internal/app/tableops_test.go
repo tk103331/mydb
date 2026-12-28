@@ -22,7 +22,7 @@ func TestTableOperationsUI(t *testing.T) {
 	tt.Frame()
 
 	// Rename from the sidebar context menu.
-	if err := tt.RightClick("users"); err != nil {
+	if err := tt.RightClick("main.users"); err != nil {
 		t.Fatalf("right click users: %v", err)
 	}
 	tt.Frame()

@@ -4,7 +4,6 @@ import (
 	"strconv"
 
 	"github.com/egoist/mygo"
-
 	"github.com/egoist/mygo/ui"
 )
 
@@ -30,8 +29,8 @@ func (a *App) settingsDialog(c *ui.Context) {
 		langLabel = "简体中文"
 	}
 
-	ui.Modal(c, &open, func() {
-		ui.Column(c).Width(540).Gap(12).Children(func() {
+	workspaceDialog(c, &open, func() {
+		ui.Column(c).Width(540).Gap(10).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, icSettings).Size(18, 18).TextColor(t.Accent)
 				ui.Text(c, a.T("settings_title")).FontSize(17).FontWeight(650)
@@ -49,7 +48,7 @@ func (a *App) settingsDialog(c *ui.Context) {
 				})
 			}
 			heading := func(label string) {
-				ui.Text(c, label).FontSize(11.5).FontWeight(650).TextColor(t.TextMuted).PaddingTop(2)
+				ui.Text(c, label).FontSize(12).FontWeight(650).TextColor(t.Accent).PaddingTop(2)
 			}
 
 			heading(a.T("settings_appearance"))
@@ -64,6 +63,9 @@ func (a *App) settingsDialog(c *ui.Context) {
 						a.themePref = "dark"
 					default:
 						a.themePref = ""
+					}
+					if a.win != nil {
+						mygo.Theme.SetSource(mygo.ThemeSource(a.themePref))
 					}
 					a.persistSettings()
 				}
@@ -84,7 +86,38 @@ func (a *App) settingsDialog(c *ui.Context) {
 				}
 			})
 
+			heading(a.T("settings_sql"))
+			number := func(label, desc string, target *int, lo, hi int) {
+				section(label, desc, func() {
+					v := float64(*target)
+					if ui.NumberInput(c, &v, float64(lo), float64(hi), 1).Width(128).Label(label).Changed() {
+						*target = max(lo, min(hi, int(v)))
+						a.persistSettings()
+					}
+				})
+			}
+			number(a.T("editor_size"), "10 – 32", &a.editorSize, 10, 32)
+			section(a.T("soft_wrap"), "", func() {
+				if ui.Switch(c, &a.softWrap).Label(a.T("soft_wrap")).Changed() {
+					a.persistSettings()
+				}
+			})
+			number(a.T("query_limit"), "1 – 100,000", &a.queryLimit, 1, 100000)
+			number(a.T("timeout_seconds"), a.T("timeout_hint"), &a.queryTimeout, 0, 86400)
+			section(a.T("record_history"), a.T("record_hint"), func() {
+				on := !a.skipHistory
+				if ui.Switch(c, &on).Label(a.T("record_history")).Changed() {
+					a.skipHistory = !on
+					a.persistSettings()
+				}
+			})
+
 			heading(a.T("settings_behavior"))
+			section(a.T("settings_recent"), a.T("settings_recent_desc"), func() {
+				if ui.Switch(c, &a.showRecent).Label(a.T("settings_recent")).Changed() {
+					a.persistSettings()
+				}
+			})
 			section(a.T("settings_page_size"), a.T("settings_page_size_desc"), func() {
 				sel := ui.Select(c, &pageStr, pageOptions).Label(a.T("settings_page_size")).Width(120)
 				if sel.Changed() {

@@ -16,7 +16,7 @@ func TestQueryResultSorting(t *testing.T) {
 	a.runQuery(tab)
 	tt.Frame()
 	q := tab.Query
-	rows := q.exec.Results[0].Rows
+	rows := q.grid.res.Rows
 	if len(rows) != 4 || rows[0][0].Text != "10" {
 		t.Fatalf("initial rows = %+v", rows)
 	}
@@ -60,6 +60,9 @@ func TestQueryResultSorting(t *testing.T) {
 	}
 	if labels[0] != "A" || labels[1] != "b" || labels[2] != "c" || labels[3] != "NULL" {
 		t.Fatalf("label ascending = %v", labels)
+	}
+	if q.exec.Results[0].Rows[0][0].Text != "10" {
+		t.Fatal("sorting changed the original query result")
 	}
 
 	// Re-running the query resets the sort state.

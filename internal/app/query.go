@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,9 +24,7 @@ func (a *App) queryView(c *ui.Context, tab *Tab) {
 	conn := a.conns[q.connID]
 
 	// Toolbar above the editor.
-	bar := ui.Row(c).Height(40).Shrink(0).Padding(0, 10).Gap(8).AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).BorderColor(t.Border)
-	bar.Children(func() {
+	workspaceToolbar(c, tab.Title, func() {
 		if q.running {
 			btn := ui.Button(c, "").Padding(4, 11).Height(28).Label(a.T("stop")).Tooltip(a.T("stop_tooltip"))
 			btn.Children(func() {
@@ -43,24 +42,23 @@ func (a *App) queryView(c *ui.Context, tab *Tab) {
 		}
 
 		if conn != nil {
-			ui.Box(c).Width(1).Height(18).Background(t.Border).Shrink(0)
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				a.statusDot(c, conn, 7)
-				ui.Text(c, conn.cfg.Name).FontSize(12).TextColor(t.TextMuted).SingleLine()
-				ui.Text(c, databaseKindOf(conn.cfg).Label()).FontSize(11).TextColor(t.TextMuted).Opacity(0.75).SingleLine()
-			})
+			a.statusDot(c, conn, 7)
+			engineIcon(c, databaseKindOf(conn.cfg), 16)
 		}
+		a.sqlConnectionMenu(c, q.connID, q.running || q.tx.Active, func(id string) { a.switchQueryConnection(q, id) })
+		a.transactionMenu(c, tab, conn)
 		ui.Spacer(c)
+		a.iconButton(c, icBookmark, a.T("snippet_save"), func() { a.saveQuerySnippet(q) }).Tooltip(a.T("snippet_save"))
 		a.iconButton(c, icFolder, a.T("open_sql_tooltip"), func() { a.promptOpenSQLFile() }).Tooltip(a.T("open_sql_tooltip"))
 		saveEnabled := false
 		if q.filePath == "" {
 			saveEnabled = strings.TrimSpace(q.ed.Buffer.String()) != ""
 		} else {
-			saveEnabled = q.ed.Buffer.Modified()
+			saveEnabled = q.modified()
 		}
 		saveBtn := a.iconButton(c, icSave, a.T("save_sql_tooltip"), func() { a.saveQueryTab(tab, false) }).Tooltip(a.T("save_sql_tooltip"))
-		saveBtn.Disabled(!saveEnabled)
-		if q.exec != nil && !q.running {
+		saveBtn.Disabled(!saveEnabled || q.saving)
+		if q.exec != nil && !q.running && (q.exec.Err != nil || len(q.exec.Results) != 1 || len(q.exec.Results[0].Columns) == 0) && a.paneWidth(c) > 850 {
 			summary := a.execSummary(q.exec)
 			if q.explainPlan {
 				summary = a.T("explain_plan") + " · " + summary
@@ -72,8 +70,10 @@ func (a *App) queryView(c *ui.Context, tab *Tab) {
 	ed := func() {
 		box := ui.Column(c).FillHeight().Children(func() {
 			q.ed.Placeholder = a.T("editor_placeholder")
+			q.ed.Font.Size, q.ed.SoftWrap = float32(a.editorSize), a.softWrap
 			q.ed.Label = "SQL editor"
 			view := editor.View(c, q.ed).Grow(1).FillWidth()
+			a.trackDraft(c, q)
 			if q.focusEditor {
 				view.AutoFocus()
 				q.focusEditor = false
@@ -145,12 +145,7 @@ func containsInt(xs []int, v int) bool {
 
 // emptyResults draws the placeholder before the first run.
 func (a *App) emptyResults(c *ui.Context) {
-	t := c.Theme()
-	ui.Column(c).Grow(1).FillWidth().Center().Gap(8).Padding(24).Children(func() {
-		ui.Icon(c, icSparkles).Size(26, 26).TextColor(t.TextMuted).Opacity(0.7)
-		ui.Text(c, a.T("results_empty_title")).FontSize(14).FontWeight(600)
-		ui.Text(c, a.T("results_empty_body")).FontSize(12.5).TextColor(t.TextMuted).TextAlign(ui.Center).MaxWidth(420)
-	})
+	emptyState(c, icRows, a.T("results_empty_title"), a.T("results_empty_body"))
 }
 
 // queryResults draws the lower pane of a query tab.
@@ -237,9 +232,16 @@ func (a *App) queryResults(c *ui.Context, tab *Tab) {
 					labels[len(rowsets)] = a.T("error_tab")
 				}
 				before := idx
-				ui.Segmented(c, &idx, labels...)
+				if tabs > 3 || a.paneWidth(c) < 850 {
+					choice := labels[idx]
+					if ui.Select(c, &choice, labels).Width(108).Height(28).Label(a.T("result_picker")).Changed() {
+						idx = slices.Index(labels, choice)
+					}
+				} else {
+					ui.Segmented(c, &idx, labels...)
+				}
 				if idx != before && idx >= 0 && idx < tabs {
-					q.grid.sort = ui.SortOrder{}
+					q.resetResultGrid()
 					if idx == len(rowsets) {
 						q.resultIdx = -2
 					} else {
@@ -252,28 +254,43 @@ func (a *App) queryResults(c *ui.Context, tab *Tab) {
 				ui.Spacer(c)
 				return
 			}
-			cur := results[q.resultIdx]
+			cur := &results[q.resultIdx]
+			if q.gridFor != cur {
+				q.prepareResultGrid(cur)
+			}
 			if q.explainPlan {
 				ui.Text(c, a.T("explain_plan")).FontSize(10.5).FontWeight(700).TextColor(t.Accent).
 					Background(t.Accent.Alpha(0.13)).Padding(2, 7).Radius(4)
 			}
 			label := a.rowsLabel(len(cur.Rows))
+			if strings.TrimSpace(q.resultFilter) != "" {
+				label = a.Tf("result_filtered", len(q.grid.res.Rows), len(cur.Rows))
+			}
 			if cur.Truncated {
 				label += " · " + a.T("result_truncated")
 			}
-			ui.Text(c, label).FontSize(12).FontWeight(550)
-			ui.Text(c, "· "+formatDuration(cur.Duration)).FontSize(12).TextColor(t.TextMuted)
+			ui.Text(c, label).FontSize(12).FontWeight(550).SingleLine().Tooltip(label)
+			if a.paneWidth(c) > 760 {
+				ui.Text(c, "· "+formatDuration(cur.Duration)).FontSize(12).TextColor(t.TextMuted).SingleLine()
+			}
 			ui.Spacer(c)
-			copyBtn := ui.Button(c, "").Padding(4, 9).Height(26).Label(a.T("copy_tsv")).Tooltip(a.T("copy_tsv"))
+			search := ui.SearchField(c, &q.resultFilter).Width(min(210, a.paneWidth(c)/4)).Height(27).
+				Placeholder(a.T("result_filter")).Label(a.T("result_filter")).Tooltip(a.T("result_filter_hint"))
+			if search.Changed() {
+				q.prepareResultGrid(cur)
+			}
+			a.iconButton(c, icCompare, a.T("compare_results"), func() { a.openComparison(tab) }).Tooltip(a.T("compare_results"))
+			if a.paneWidth(c) > 800 {
+				a.iconButton(c, icRows, a.T("inspect_row"), func() { a.inspectRow(&q.grid, max(0, q.grid.row)) }).Tooltip(a.T("inspect_row")).Disabled(len(q.grid.res.Rows) == 0)
+			}
+			copyBtn := ui.Button(c, "").Padding(4, 9).Height(26).Label(a.T("copy_tsv")).Tooltip(a.T("result_copy_hint")).Disabled(len(q.grid.res.Rows) == 0)
 			copyBtn.Children(func() {
-				ui.Icon(c, icCopy).Size(13, 13).TextColor(t.TextMuted)
-				ui.Text(c, a.T("copy_tsv")).FontSize(12).TextColor(t.TextMuted).SingleLine()
+				ui.Icon(c, icCopy).Size(13, 13)
+				ui.Text(c, a.T("copy_tsv")).FontSize(12).SingleLine()
 			})
 			if copyBtn.Clicked() {
-				if txt := q.grid.clipboardTSV(); txt != "" {
-					c.WriteClipboard(txt)
-					a.notify(a.T("result_copied"))
-				}
+				c.WriteClipboard(q.grid.resultTSV())
+				a.notify(a.T("result_copied"))
 			}
 			ui.MenuButton(c, a.T("export"), func(m *ui.Menu) {
 				if m.Item(a.T("export_csv")).Chosen() {
@@ -288,13 +305,12 @@ func (a *App) queryResults(c *ui.Context, tab *Tab) {
 			a.queryErrorDetails(c, q.exec, len(results)-1)
 			return
 		}
-		cur := results[q.resultIdx]
-		if q.gridFor != &results[q.resultIdx] {
-			q.grid.prepare(&database.ResultSet{Columns: cur.Columns, Rows: cur.Rows}, 1)
-			q.gridFor = &results[q.resultIdx]
+		empty := a.T("result_no_rows")
+		if strings.TrimSpace(q.resultFilter) != "" {
+			empty = a.T("no_filter_matches")
 		}
 		a.gridView(c, &q.grid, gridOpts{
-			emptyText: a.T("no_rows"),
+			emptyText: empty,
 			sortable:  true,
 			onSort: func(so ui.SortOrder) {
 				a.sortQueryResults(q, so)
@@ -320,7 +336,9 @@ func (a *App) queryErrorHeader(c *ui.Context, res *database.ExecResult, fail int
 	t := c.Theme()
 	r := res.Results[fail]
 	title := a.T("query_error")
-	if res.Cancelled {
+	if res.TimedOut {
+		title = a.T("query_timeout")
+	} else if res.Cancelled {
 		title = a.T("query_cancelled")
 	} else if fail > 0 {
 		title = a.Tf("statement_error", fail+1)
@@ -509,15 +527,19 @@ func (a *App) runScript(tab *Tab, script string) {
 		a.notify(a.T("nothing_to_run"))
 		return
 	}
-	if risky := destructiveStatement(script, dialectOf(conn.cfg)); risky != "" && !a.skipDestructive {
+	if !a.allowSQL(conn, script) || !a.editorReady(q) {
+		return
+	}
+	if risky := a.writeWarning(conn, script); risky != "" {
 		tabID := tab.ID
+		session := conn.sess
 		a.confirm = &Confirm{
 			Title:       a.T("destructive_title"),
-			Body:        a.Tf("destructive_body", risky),
+			Body:        conn.cfg.Name + "\n" + risky,
 			Buttons:     []string{a.T("cancel"), a.T("run_anyway")},
 			Destructive: true,
 			OnConfirm: func() {
-				if t2 := a.findTab(tabID); t2 != nil && t2.Query != nil {
+				if t2 := a.findTab(tabID); t2 != nil && t2.Query != nil && a.conns[t2.Query.connID] == conn && conn.sess == session {
 					a.executeQuery(t2, script)
 				}
 			},
@@ -525,6 +547,13 @@ func (a *App) runScript(tab *Tab, script string) {
 		return
 	}
 	a.executeQuery(tab, script)
+}
+
+func (a *App) queryContext() (context.Context, context.CancelFunc) {
+	if a.queryTimeout > 0 {
+		return context.WithTimeout(context.Background(), time.Duration(a.queryTimeout)*time.Second)
+	}
+	return context.WithCancel(context.Background())
 }
 
 // explainQuery asks the server for the execution plan of the first statement
@@ -558,16 +587,20 @@ func (a *App) explainQuery(tab *Tab) {
 		a.notify(a.T("nothing_to_run"))
 		return
 	}
-	sess := conn.sess
+	if !a.allowSQL(conn, stmts[0]) || !a.editorReady(q) {
+		return
+	}
+	worker := q.editorSession(conn.sess)
 	q.seq++
 	seq := q.seq
 	q.running = true
 	q.resultIdx = -1
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := a.queryContext()
+	limit := a.queryLimit
 	q.cancel = cancel
 	tabID := tab.ID
 	a.runAsync(func() {
-		res := sess.ExplainQuery(ctx, stmts[0], database.DefaultMaxRows)
+		res, state := worker.Run(ctx, stmts[0], limit, true)
 		cancel()
 		a.post(func() {
 			t2 := a.findTab(tabID)
@@ -575,13 +608,12 @@ func (a *App) explainQuery(tab *Tab) {
 				return
 			}
 			q2 := t2.Query
+			q2.tx = state
 			q2.running = false
 			q2.cancel = nil
 			q2.exec = &res
 			q2.explainPlan = res.Err == nil
-			q2.grid.prepare(nil, 0)
-			q2.gridFor = nil
-			q2.grid.sort = ui.SortOrder{}
+			q2.resetResultGrid()
 			rowsets := res.Rowsets()
 			if len(rowsets) > 0 {
 				q2.resultIdx = rowsets[len(rowsets)-1]
@@ -628,17 +660,21 @@ func (a *App) executeQuery(tab *Tab, script string) {
 		a.notify(a.T("connection_not_ready"))
 		return
 	}
-	sess := conn.sess
+	if !a.allowSQL(conn, script) || !a.editorReady(q) {
+		return
+	}
+	worker := q.editorSession(conn.sess)
 	q.seq++
 	seq := q.seq
 	q.running = true
 	q.resultIdx = -1
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := a.queryContext()
+	limit, record := a.queryLimit, !a.skipHistory
 	q.cancel = cancel
 	tabID := tab.ID
 	connID := q.connID
 	a.runAsync(func() {
-		res := sess.Execute(ctx, script, database.DefaultMaxRows)
+		res, state, held := worker.RunScoped(ctx, script, limit)
 		cancel()
 		a.post(func() {
 			t2 := a.findTab(tabID)
@@ -646,13 +682,12 @@ func (a *App) executeQuery(tab *Tab, script string) {
 				return
 			}
 			q2 := t2.Query
+			q2.tx = state
 			q2.running = false
 			q2.cancel = nil
 			q2.exec = &res
 			q2.explainPlan = false
-			q2.grid.prepare(nil, 0)
-			q2.gridFor = nil
-			q2.grid.sort = ui.SortOrder{}
+			q2.resetResultGrid()
 			rowsets := res.Rowsets()
 			switch {
 			case res.Err != nil && len(rowsets) > 0:
@@ -678,14 +713,69 @@ func (a *App) executeQuery(tab *Tab, script string) {
 			}
 			if res.Err != nil {
 				entry.Error = res.Err.Error()
-				if res.Cancelled {
+				if res.TimedOut {
+					entry.Error = a.T("query_timeout")
+				} else if res.Cancelled {
 					entry.Error = "cancelled"
 				}
 			}
-			a.store.AddHistory(entry)
+			if held && res.Err == nil {
+				if record && !a.skipHistory {
+					q2.pendingHistory = &entry
+				}
+				title := a.T("scope_confirm_title")
+				if c := a.conns[q2.connID]; c != nil && c.cfg.Production {
+					title = a.T("production") + " · " + c.cfg.Name
+				}
+				a.confirm = &Confirm{Title: title, Body: a.Tf("scope_confirm_body", historyRowCount(&res), oneLine(script, 200)),
+					Buttons: []string{a.T("cancel"), a.T("run_anyway")}, Destructive: true,
+					OnCancel:  func() { a.controlTransaction(t2, "rollback") },
+					OnConfirm: func() { a.controlTransaction(t2, "commit") }}
+				a.invalidate()
+				return
+			}
+			if record && !a.skipHistory {
+				a.store.AddHistory(entry)
+			}
 			a.invalidate()
 		})
 	})
+}
+
+func (q *QueryTab) resetResultGrid() {
+	q.grid.prepare(nil, 0)
+	q.grid.sort = ui.SortOrder{}
+	q.gridFor = nil
+	q.orderedRows = nil
+	q.resultFilter = ""
+}
+
+// Sorting reorders only the row references. Keep the original result intact
+// so switching back to this result set restores database order.
+func (q *QueryTab) prepareResultGrid(result *database.StatementResult) {
+	if q.gridFor != result {
+		q.orderedRows = slices.Clone(result.Rows)
+	}
+	rows := q.orderedRows
+	if needle := strings.ToLower(strings.TrimSpace(q.resultFilter)); needle != "" {
+		rows = nil
+		for _, row := range q.orderedRows {
+			for _, cell := range row {
+				if strings.Contains(strings.ToLower(cell.Display()), needle) {
+					rows = append(rows, row)
+					break
+				}
+			}
+		}
+	}
+	res := &database.ResultSet{Columns: result.Columns, ColumnTypes: result.ColumnTypes, Rows: rows, Truncated: result.Truncated}
+	if q.gridFor == result {
+		// Keep column widths stable while typing or sorting.
+		q.grid.bindRows(res, 1)
+	} else {
+		q.grid.prepare(res, 1)
+	}
+	q.gridFor = result
 }
 
 // sortQueryResults sorts the displayed result set of a query tab in memory
@@ -706,14 +796,14 @@ func (a *App) sortQueryResults(q *QueryTab, so ui.SortOrder) {
 	if idx < 0 || idx >= len(res.Columns) {
 		return
 	}
-	sort.SliceStable(res.Rows, func(i, j int) bool {
-		c := compareResultValues(res.Rows[i][idx], res.Rows[j][idx])
+	sort.SliceStable(q.orderedRows, func(i, j int) bool {
+		c := compareResultValues(q.orderedRows[i][idx], q.orderedRows[j][idx])
 		if so.Descending {
 			return c > 0
 		}
 		return c < 0
 	})
-	q.grid.prepare(&database.ResultSet{Columns: res.Columns, Rows: res.Rows}, q.grid.first)
+	q.prepareResultGrid(res)
 	a.invalidate()
 }
 

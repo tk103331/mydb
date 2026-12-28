@@ -224,7 +224,7 @@ func (a *App) updateDialog(c *ui.Context) {
 	t := c.Theme()
 	st := &a.upd
 	open := true
-	ui.Modal(c, &open, func() {
+	workspaceDialog(c, &open, func() {
 		ui.Column(c).Width(520).Gap(12).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, icDownload).Size(18, 18).TextColor(t.Accent)

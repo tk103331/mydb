@@ -238,9 +238,8 @@ func (a *App) mongoView(c *ui.Context, tab *Tab) {
 	t := c.Theme()
 	conn := a.conns[mt.connID]
 
-	bar := ui.Row(c).Height(42).Shrink(0).Padding(0, 10).Gap(8).AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).BorderColor(t.Border)
-	bar.Children(func() {
+	width := a.paneWidth(c)
+	workspaceToolbar(c, tab.Title, func() {
 		sub := mt.subview
 		ui.Segmented(c, &sub, a.T("mongo_documents"), a.T("mongo_indexes"), a.T("mongo_aggregate"))
 		if sub != mt.subview {
@@ -253,10 +252,13 @@ func (a *App) mongoView(c *ui.Context, tab *Tab) {
 				mt.aggPipelineSet = true
 			}
 		}
-		ui.Text(c, mt.db+"."+mt.collection).Font("monospace").FontSize(12).TextColor(t.TextMuted).SingleLine()
+		if width > 990 || mt.subview != 0 {
+			name := mt.db + "." + mt.collection
+			ui.Text(c, name).MaxWidth(170).Font("monospace").FontSize(12).TextColor(t.TextMuted).SingleLine().Tooltip(name)
+		}
 		ui.Spacer(c)
 		if mt.subview == 0 {
-			filterEl := ui.TextInput(c, &mt.filter).Placeholder(a.T("mongo_filter_placeholder")).Label(a.T("mongo_filter_label")).Width(250).Height(28)
+			filterEl := ui.TextInput(c, &mt.filter).Placeholder(a.T("mongo_filter_placeholder")).Label(a.T("mongo_filter_label")).Width(min(240, width/4)).Height(28)
 			filterEl.Tooltip(a.T("mongo_filter_placeholder"))
 			if filterEl.Submitted() {
 				a.applyMongoFilter(tab)
@@ -270,7 +272,7 @@ func (a *App) mongoView(c *ui.Context, tab *Tab) {
 			if mt.loading {
 				ui.Spinner(c).Size(14, 14).Label(a.T("mongo_loading_documents"))
 			}
-			a.iconButton(c, icRefresh, a.T("refresh"), func() { a.reloadMongoTab(tab, false) }).Tooltip(a.T("refresh") + "  ⌘R")
+			a.iconButton(c, icRefresh, a.T("refresh"), func() { a.reloadMongoTab(tab, false) }).Tooltip(a.T("refresh") + "  " + ui.ShortcutText(ui.Cmd, ui.KeyR))
 
 			sel := mt.grid.selectedRows()
 			if selCount := len(sel); selCount > 0 && mt.result != nil && len(mt.result.Docs) > 0 {
@@ -293,12 +295,12 @@ func (a *App) mongoView(c *ui.Context, tab *Tab) {
 			a.iconButton(c, icRefresh, a.T("refresh"), func() {
 				mt.idxFor = ""
 				a.loadMongoIndexes(tab)
-			}).Tooltip(a.T("refresh") + "  ⌘R")
+			}).Tooltip(a.T("refresh") + "  " + ui.ShortcutText(ui.Cmd, ui.KeyR))
 		} else {
 			if mt.aggLoading {
 				ui.Spinner(c).Size(14, 14)
 			}
-			a.iconButton(c, icRefresh, a.T("refresh"), func() { a.runMongoAggregate(tab) }).Tooltip(a.T("refresh") + "  ⌘R")
+			a.iconButton(c, icRefresh, a.T("refresh"), func() { a.runMongoAggregate(tab) }).Tooltip(a.T("refresh") + "  " + ui.ShortcutText(ui.Cmd, ui.KeyR))
 		}
 	})
 
@@ -506,7 +508,7 @@ func (a *App) mongoDocDialog(c *ui.Context) {
 	dlg := a.mongoDoc
 	t := c.Theme()
 	open := true
-	ui.Modal(c, &open, func() {
+	workspaceDialog(c, &open, func() {
 		ui.Column(c).Width(620).Gap(10).Children(func() {
 			title := a.T("mongo_add_document_title")
 			ic := icPlus
@@ -561,6 +563,18 @@ func (a *App) saveMongoDoc(dlg *MongoDocDialog) {
 	if dlg == nil || dlg.saving {
 		return
 	}
+	conn := a.conns[dlg.connID]
+	if conn == nil || conn.mongo == nil {
+		dlg.errMsg = a.T("connection_not_ready")
+		return
+	}
+	if a.blocked(conn) {
+		return
+	}
+	a.confirmProduction(conn, a.T("mongo_saved"), func() { a.saveMongoDocNow(dlg) })
+	return
+}
+func (a *App) saveMongoDocNow(dlg *MongoDocDialog) {
 	conn := a.conns[dlg.connID]
 	if conn == nil || conn.mongo == nil {
 		dlg.errMsg = a.T("connection_not_ready")
@@ -644,6 +658,9 @@ func (a *App) execDeleteMongoDocs(tabID, db, coll string, ids []string) {
 	if conn == nil || conn.mongo == nil {
 		return
 	}
+	if a.blocked(conn) {
+		return
+	}
 	sess := conn.mongo
 	a.runAsync(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -716,6 +733,11 @@ func (a *App) mongoAggregateView(c *ui.Context, tab *Tab) {
 }
 
 // runMongoAggregate executes the pipeline in the background.
+func isMongoWritePipeline(p string) bool {
+	l := strings.ToLower(p)
+	return strings.Contains(l, "$out") || strings.Contains(l, "$merge")
+}
+
 func (a *App) runMongoAggregate(tab *Tab) {
 	if tab == nil || tab.Mongo == nil {
 		return
@@ -727,6 +749,13 @@ func (a *App) runMongoAggregate(tab *Tab) {
 	conn := a.conns[mt.connID]
 	if conn == nil || conn.mongo == nil {
 		mt.aggErr = a.T("connection_not_ready")
+		return
+	}
+	if a.blocked(conn) {
+		return
+	}
+	if isMongoWritePipeline(mt.aggPipeline) {
+		a.notify(a.T("read_only_hint"))
 		return
 	}
 	pipeline := strings.TrimSpace(mt.aggPipeline)
@@ -787,7 +816,7 @@ func (a *App) mongoIndexDialog(c *ui.Context) {
 	d := a.mongoIndex
 	t := c.Theme()
 	open := true
-	ui.Modal(c, &open, func() {
+	workspaceDialog(c, &open, func() {
 		ui.Column(c).Width(480).Gap(12).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, icKey).Size(18, 18).TextColor(t.Accent)
@@ -833,6 +862,18 @@ func (a *App) createMongoIndex(d *MongoIndexDialog) {
 	if d == nil || d.saving {
 		return
 	}
+	conn := a.conns[d.connID]
+	if conn == nil || conn.mongo == nil {
+		d.errMsg = a.T("connection_not_ready")
+		return
+	}
+	if a.blocked(conn) {
+		return
+	}
+	a.confirmProduction(conn, a.T("mongo_index_created"), func() { a.createMongoIndexNow(d) })
+	return
+}
+func (a *App) createMongoIndexNow(d *MongoIndexDialog) {
 	conn := a.conns[d.connID]
 	if conn == nil || conn.mongo == nil {
 		d.errMsg = a.T("connection_not_ready")
@@ -894,6 +935,9 @@ func (a *App) dropMongoIndex(tabID, name string) {
 	mt := tab.Mongo
 	conn := a.conns[mt.connID]
 	if conn == nil || conn.mongo == nil {
+		return
+	}
+	if a.blocked(conn) {
 		return
 	}
 	sess := conn.mongo

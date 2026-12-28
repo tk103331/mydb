@@ -114,6 +114,7 @@ func TestLiveSQLServer(t *testing.T) {
 	}
 
 	// Paging with OFFSET/FETCH, filtering, ordering and edits.
+	checkBoundFilter(t, sess, users)
 	rs, err := sess.SelectRows(ctx, users.Qualified(SQLServer), "age > 18", sess.OrderByPrimaryKey(users.PrimaryKey), 1, 0)
 	if err != nil || len(rs.Rows) != 1 || rs.Rows[0][1].Text != "Ada" || rs.Rows[0][6].Text != "Ada!" {
 		t.Fatalf("paged select = %+v, %v", rs, err)
@@ -291,6 +292,7 @@ func TestLiveOracle(t *testing.T) {
 		t.Fatalf("view ddl = %q (%v)", vddl, err)
 	}
 
+	checkBoundFilter(t, sess, users)
 	rs, err := sess.SelectRows(ctx, users.Qualified(Oracle), "AGE > 18", sess.OrderByPrimaryKey(users.PrimaryKey), 1, 0)
 	if err != nil || len(rs.Rows) != 1 || rs.Rows[0][1].Text != "Ada" {
 		t.Fatalf("paged select = %+v, %v", rs, err)
@@ -429,6 +431,7 @@ func TestLiveCockroachDB(t *testing.T) {
 		t.Fatalf("view ddl = %q (%v)", vddl, err)
 	}
 
+	checkBoundFilter(t, sess, users)
 	rs, err := sess.SelectRows(ctx, users.Qualified(CockroachDB), "age > 18", sess.OrderByPrimaryKey(users.PrimaryKey), 1, 0)
 	if err != nil || len(rs.Rows) != 1 || rs.Rows[0][1].Text != "Ada" {
 		t.Fatalf("paged select = %+v, %v", rs, err)
@@ -552,6 +555,7 @@ func TestLiveTiDB(t *testing.T) {
 		t.Fatalf("view ddl = %q (%v)", vddl, err)
 	}
 
+	checkBoundFilter(t, sess, users)
 	rs, err := sess.SelectRows(ctx, users.Qualified(TiDB), "age > 18", sess.OrderByPrimaryKey(users.PrimaryKey), 1, 0)
 	if err != nil || len(rs.Rows) != 1 || rs.Rows[0][1].Text != "Ada" {
 		t.Fatalf("paged select = %+v, %v", rs, err)

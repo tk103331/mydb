@@ -121,6 +121,7 @@ type ExecResult struct {
 	Elapsed   time.Duration
 	Err       error
 	Cancelled bool // true when the context was cancelled before completion
+	TimedOut  bool
 }
 
 // RowCount returns the rows of the last result set that returned rows.
@@ -147,6 +148,15 @@ func (r ExecResult) Rowsets() []int {
 // Execute runs script, one statement at a time, stopping at the first error.
 // maxRows caps each result set; zero uses DefaultMaxRows.
 func (s *Session) Execute(ctx context.Context, script string, maxRows int) ExecResult {
+	return s.execute(ctx, s.db, script, maxRows)
+}
+
+type runner interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func (s *Session) execute(ctx context.Context, rnr runner, script string, maxRows int) ExecResult {
 	if maxRows <= 0 {
 		maxRows = DefaultMaxRows
 	}
@@ -156,14 +166,16 @@ func (s *Session) Execute(ctx context.Context, script string, maxRows int) ExecR
 	for _, stmt := range stmts {
 		if err := ctx.Err(); err != nil {
 			out.Err = err
+			out.Results = append(out.Results, StatementResult{SQL: stmt, Err: err})
 			out.Cancelled = true
+			out.TimedOut = err == context.DeadlineExceeded
 			break
 		}
 		info := sqlutil.Analyze(stmt, s.kind.Dialect())
 		res := StatementResult{SQL: stmt, ReturnsRows: info.ReturnsRows}
 		t0 := time.Now()
 		if info.ReturnsRows {
-			rs, err := s.queryRows(ctx, stmt, nil, maxRows)
+			rs, err := queryOn(ctx, rnr, stmt, nil, maxRows)
 			res.Duration = time.Since(t0)
 			if err != nil {
 				res.Err = err
@@ -178,7 +190,7 @@ func (s *Session) Execute(ctx context.Context, script string, maxRows int) ExecR
 			if s.kind == SQLite {
 				s.mu.Lock()
 			}
-			r, execErr := s.db.ExecContext(ctx, stmt)
+			r, execErr := rnr.ExecContext(ctx, stmt)
 			if s.kind == SQLite {
 				s.mu.Unlock()
 			}
@@ -197,6 +209,7 @@ func (s *Session) Execute(ctx context.Context, script string, maxRows int) ExecR
 			out.Err = res.Err
 			if ctx.Err() != nil {
 				out.Cancelled = true
+				out.TimedOut = ctx.Err() == context.DeadlineExceeded
 			}
 			break
 		}
@@ -208,8 +221,12 @@ func (s *Session) Execute(ctx context.Context, script string, maxRows int) ExecR
 // queryRows runs a single row-returning statement. maxRows <= 0 means no
 // limit (used by paged table reads, which carry their own LIMIT).
 func (s *Session) queryRows(ctx context.Context, query string, args []any, maxRows int) (*ResultSet, error) {
+	return queryOn(ctx, s.db, query, args, maxRows)
+}
+
+func queryOn(ctx context.Context, r runner, query string, args []any, maxRows int) (*ResultSet, error) {
 	t0 := time.Now()
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := r.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

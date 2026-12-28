@@ -23,13 +23,13 @@ func NormalizeWhere(w string) string {
 
 // CountRows returns how many rows qualifiedTable has, optionally filtered by
 // a raw WHERE condition.
-func (s *Session) CountRows(ctx context.Context, qualifiedTable, where string) (int64, error) {
+func (s *Session) CountRows(ctx context.Context, qualifiedTable, where string, args ...any) (int64, error) {
 	q := "SELECT COUNT(*) FROM " + qualifiedTable
 	if where != "" {
 		q += " WHERE " + where
 	}
 	var n int64
-	if err := s.db.QueryRowContext(ctx, q).Scan(&n); err != nil {
+	if err := s.db.QueryRowContext(ctx, q, args...).Scan(&n); err != nil {
 		return 0, err
 	}
 	return n, nil
@@ -38,7 +38,7 @@ func (s *Session) CountRows(ctx context.Context, qualifiedTable, where string) (
 // SelectRows reads one page of a table. where is a raw SQL condition without
 // the WHERE keyword; orderBy is a raw ORDER BY list; limit and offset are
 // bound as parameters.
-func (s *Session) SelectRows(ctx context.Context, qualifiedTable, where, orderBy string, limit, offset int) (*ResultSet, error) {
+func (s *Session) SelectRows(ctx context.Context, qualifiedTable, where, orderBy string, limit, offset int, args ...any) (*ResultSet, error) {
 	var b strings.Builder
 	b.WriteString("SELECT * FROM ")
 	b.WriteString(qualifiedTable)
@@ -50,24 +50,23 @@ func (s *Session) SelectRows(ctx context.Context, qualifiedTable, where, orderBy
 		b.WriteString(" ORDER BY ")
 		b.WriteString(orderBy)
 	}
+	first, second := s.kind.Placeholder(len(args)+1), s.kind.Placeholder(len(args)+2)
+	args = args[:len(args):len(args)] // paging must not mutate a shared filter snapshot
 	switch s.kind {
 	case ClickHouse:
 		// ClickHouse's query parameters do not cover LIMIT/OFFSET reliably;
 		// these are server-side integers, so inline them.
 		fmt.Fprintf(&b, " LIMIT %d OFFSET %d", limit, offset)
-		return s.queryRows(ctx, b.String(), nil, 0)
-	case SQLServer:
-		if strings.TrimSpace(orderBy) == "" {
+		return s.queryRows(ctx, b.String(), args, 0)
+	case SQLServer, Oracle:
+		if s.kind == SQLServer && strings.TrimSpace(orderBy) == "" {
 			b.WriteString(" ORDER BY (SELECT NULL)")
 		}
-		fmt.Fprintf(&b, " OFFSET @p1 ROWS FETCH NEXT @p2 ROWS ONLY")
-		return s.queryRows(ctx, b.String(), []any{offset, limit}, 0)
-	case Oracle:
-		fmt.Fprintf(&b, " OFFSET :1 ROWS FETCH NEXT :2 ROWS ONLY")
-		return s.queryRows(ctx, b.String(), []any{offset, limit}, 0)
+		fmt.Fprintf(&b, " OFFSET %s ROWS FETCH NEXT %s ROWS ONLY", first, second)
+		return s.queryRows(ctx, b.String(), append(args, offset, limit), 0)
 	}
-	fmt.Fprintf(&b, " LIMIT %s OFFSET %s", s.kind.Placeholder(1), s.kind.Placeholder(2))
-	return s.queryRows(ctx, b.String(), []any{limit, offset}, 0)
+	fmt.Fprintf(&b, " LIMIT %s OFFSET %s", first, second)
+	return s.queryRows(ctx, b.String(), append(args, limit, offset), 0)
 }
 
 // OrderByPrimaryKey returns an ORDER BY list that makes paging stable, or ""
@@ -237,7 +236,7 @@ func (s *Session) DeleteRows(ctx context.Context, qualifiedTable string, pkCols 
 // SelectAllRows reads every row of qualifiedTable matching where, in orderBy
 // order, keeping at most maxRows rows (zero means no limit). It has no LIMIT
 // clause of its own, so it is meant for exports rather than for paging.
-func (s *Session) SelectAllRows(ctx context.Context, qualifiedTable, where, orderBy string, maxRows int) (*ResultSet, error) {
+func (s *Session) SelectAllRows(ctx context.Context, qualifiedTable, where, orderBy string, maxRows int, args ...any) (*ResultSet, error) {
 	var b strings.Builder
 	b.WriteString("SELECT * FROM ")
 	b.WriteString(qualifiedTable)
@@ -249,7 +248,7 @@ func (s *Session) SelectAllRows(ctx context.Context, qualifiedTable, where, orde
 		b.WriteString(" ORDER BY ")
 		b.WriteString(orderBy)
 	}
-	return s.queryRows(ctx, b.String(), nil, maxRows)
+	return s.queryRows(ctx, b.String(), args, maxRows)
 }
 
 // InsertRows inserts rows with the same columns in one transaction. A failure
