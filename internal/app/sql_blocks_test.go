@@ -29,7 +29,7 @@ func TestSQLBlockBarsAndSelectionExecution(t *testing.T) {
 	a.connect(a.selected())
 	tt := ui.NewTester(a.view, 1360, 860)
 	conn := a.selected()
-	script := "SELECT 1 AS first;\n-- comment between blocks\nSELECT 2\n  AS second;\nSELECT 'c;d' AS third;"
+	script := "select 1 as first;\n-- comment between blocks\nSELECT 2\n  AS second;\nSELECT 'c;d' AS third;"
 	tab := a.newQueryTabWithSQL(a.selectedConn, script)
 	tt.Frame()
 	q := tab.Query
@@ -38,25 +38,80 @@ func TestSQLBlockBarsAndSelectionExecution(t *testing.T) {
 	if len(blocks) != 3 {
 		t.Fatalf("recognized blocks = %d: %+v", len(blocks), blocks)
 	}
-	if len(q.ed.Blocks()) != 3 {
-		t.Fatalf("editor block bars = %d", len(q.ed.Blocks()))
+	// Bars float on hover; they no longer reserve editor lines or stay
+	// visible over every block.
+	if len(q.ed.Blocks()) != 0 {
+		t.Fatalf("editor inline blocks = %d, want 0", len(q.ed.Blocks()))
 	}
-	for _, want := range []string{"Block 1", "Block 2", "Block 3"} {
-		if !tt.HasText(want) {
-			t.Fatalf("missing inline block %q: %v", want, tt.Texts())
-		}
+	if _, ok := tt.Find("SQL block 1"); ok {
+		t.Fatalf("block bar should not show before hover: %v", tt.Texts())
 	}
 
-	// Each inline Run block button executes only that block.
+	editorRect, ok := tt.Find("SQL editor")
+	if !ok {
+		t.Fatalf("SQL editor bounds missing")
+	}
+	hoverLine := func(line int) {
+		t.Helper()
+		off := q.ed.Buffer.Offset(editor.Pos{Line: line})
+		r, ok := q.ed.Rect(off)
+		if !ok {
+			t.Fatalf("line %d has no rect", line)
+		}
+		tt.Move(editorRect.X+r.X+30, editorRect.Y+r.Y+r.H/2)
+		tt.Frame()
+	}
+
+	// Hovering a block shows the floating action bar above it.
+	hoverLine(blocks[1].StartLine)
+	if !tt.HasText("Block 2") || !tt.HasText("Run") || !tt.HasText("Explain") || !tt.HasText("Format") || !tt.HasText("Copy") {
+		t.Fatalf("hover bar missing actions: %v", tt.Texts())
+	}
+	if tt.HasText("Block 1") || tt.HasText("Block 3") {
+		t.Fatalf("other blocks should stay hidden: %v", tt.Texts())
+	}
+	saveTesterShot(t, "sql-blocks-hover", tt)
+
+	// Moving onto the bar keeps it visible, and its Run action executes only
+	// that block.
+	if _, ok := tt.Find("Run block 2"); !ok {
+		t.Fatalf("hover bar run action missing")
+	}
 	if err := tt.Click("Run block 2"); err != nil {
-		t.Fatalf("click block 2 run button: %v (%v)", err, tt.Texts())
+		t.Fatalf("click block 2 run action: %v (%v)", err, tt.Texts())
 	}
 	tt.Frame()
 	if q.exec == nil || q.exec.Err != nil || len(q.exec.Results) != 1 || q.exec.Results[0].Rows[0][0].Text != "2" {
 		t.Fatalf("block 2 result = %+v", q.exec)
 	}
 
+	// Explain and Format work on the hovered block.
+	hoverLine(blocks[1].StartLine)
+	if err := tt.Click("Explain block 2"); err != nil {
+		t.Fatalf("click block 2 explain: %v (%v)", err, tt.Texts())
+	}
+	tt.Frame()
+	if q.exec == nil || q.exec.Err != nil || !q.explainPlan {
+		t.Fatalf("block 2 explain = %+v explain=%v", q.exec, q.explainPlan)
+	}
+	hoverLine(blocks[0].StartLine)
+	if err := tt.Click("Format block 1"); err != nil {
+		t.Fatalf("click block 1 format: %v (%v)", err, tt.Texts())
+	}
+	tt.Frame()
+	if !strings.HasPrefix(q.ed.Buffer.String(), "SELECT 1 AS FIRST;") {
+		t.Fatalf("formatted block = %q", q.ed.Buffer.String())
+	}
+
+	// Moving away hides the bar.
+	tt.Move(20, 20)
+	tt.Frame()
+	if _, ok := tt.Find("SQL block 1"); ok {
+		t.Fatalf("block bar should hide after pointer leaves: %v", tt.Texts())
+	}
+
 	// Toolbar Run Block executes the block under the caret.
+	script = q.ed.Buffer.String()
 	off := strings.Index(script, "c;d") + 1
 	q.ed.Select(off, off)
 	tt.Frame()
@@ -71,20 +126,55 @@ func TestSQLBlockBarsAndSelectionExecution(t *testing.T) {
 	// Clicking a block's line number (gutter) runs that block.
 	q.ed.Select(0, 0)
 	tt.Frame()
+	blocks = a.syncSQLBlocks(q, conn)
 	a.runBlockAtLine(tab, blocks[1].StartLine+1)
 	tt.Frame()
 	if q.exec == nil || q.exec.Err != nil || len(q.exec.Results) != 1 || q.exec.Results[0].Rows[0][0].Text != "2" {
 		t.Fatalf("gutter block result = %+v", q.exec)
 	}
 
-	// A selection changes Run into Run Selection and executes only the
-	// selected SQL even when it spans part of a larger script.
-	sel := "SELECT 1 AS first;"
-	q.ed.Select(0, len(sel))
+	// A selection floats the same action bar above the selected text, and
+	// Run Selection executes only the selected SQL.
+	sel := "SELECT 1 AS FIRST;"
+	selStart := strings.Index(q.ed.Buffer.String(), sel)
+	q.ed.Select(selStart, selStart+len(sel))
 	tt.Frame()
+	if _, ok := tt.Find("SQL selection"); !ok || !tt.HasText("Selection L1") {
+		t.Fatalf("selection bar missing: %v", tt.Texts())
+	}
+	if _, ok := tt.Find("SQL block 2"); ok {
+		t.Fatalf("block bar should yield to selection")
+	}
 	if !tt.HasText("Run Selection") || !tt.HasText("Run Block") {
 		t.Fatalf("selection toolbar texts missing: %v", tt.Texts())
 	}
+	saveTesterShot(t, "sql-blocks-selection", tt)
+	if err := tt.Click("Run selected SQL"); err != nil {
+		t.Fatalf("click floating Run Selection: %v (%v)", err, tt.Texts())
+	}
+	tt.Frame()
+	if q.exec == nil || q.exec.Err != nil || len(q.exec.Results) != 1 || q.exec.Results[0].Rows[0][0].Text != "1" {
+		t.Fatalf("selection result = %+v", q.exec)
+	}
+	if q.ed.SelectedText() != sel {
+		t.Fatalf("selection should stay after action: %q", q.ed.SelectedText())
+	}
+	if err := tt.Click("Format selected SQL"); err != nil {
+		t.Fatalf("click floating Format Selection: %v (%v)", err, tt.Texts())
+	}
+	tt.Frame()
+	if q.ed.SelectedText() != sel {
+		t.Fatalf("formatted selection = %q", q.ed.SelectedText())
+	}
+	if err := tt.Click("Copy selected SQL"); err != nil {
+		t.Fatalf("click floating Copy Selection: %v (%v)", err, tt.Texts())
+	}
+	tt.Frame()
+	if tt.Clipboard() != sel {
+		t.Fatalf("clipboard = %q, want %q", tt.Clipboard(), sel)
+	}
+
+	// The regular toolbar Run Selection also still works.
 	if err := tt.Click("Run Selection"); err != nil {
 		t.Fatalf("click Run Selection: %v (%v)", err, tt.Texts())
 	}
@@ -94,7 +184,7 @@ func TestSQLBlockBarsAndSelectionExecution(t *testing.T) {
 	}
 
 	// Run Block ignores the current selection and runs the block at the caret.
-	q.ed.SetSelections(editor.Selection{Anchor: strings.Index(script, "2\n") + 1, Head: strings.Index(script, "2\n") + 1})
+	q.ed.SetSelections(editor.Selection{Anchor: strings.Index(q.ed.Buffer.String(), "2\n") + 1, Head: strings.Index(q.ed.Buffer.String(), "2\n") + 1})
 	tt.Frame()
 	a.runBlockAtCursor(tab)
 	tt.Frame()
@@ -102,14 +192,15 @@ func TestSQLBlockBarsAndSelectionExecution(t *testing.T) {
 		t.Fatalf("run-block-with-caret result = %+v", q.exec)
 	}
 
-	// Editing refreshes recognized blocks and inline bars.
+	// Editing refreshes recognized blocks; hover works on the edited script.
 	q.ed.Select(0, q.ed.Buffer.Len())
 	q.ed.Insert("SELECT 4 AS a;\nSELECT 5 AS b;")
 	tt.Frame()
 	blocks = a.syncSQLBlocks(q, conn)
-	if len(blocks) != 2 || len(q.ed.Blocks()) != 2 {
+	if len(blocks) != 2 || len(q.ed.Blocks()) != 0 {
 		t.Fatalf("after edit blocks=%d editor=%d", len(blocks), len(q.ed.Blocks()))
 	}
+	hoverLine(blocks[1].StartLine)
 	if err := tt.Click("Run block 2"); err != nil {
 		t.Fatalf("click edited block 2: %v (%v)", err, tt.Texts())
 	}
@@ -117,7 +208,8 @@ func TestSQLBlockBarsAndSelectionExecution(t *testing.T) {
 	if q.exec == nil || q.exec.Err != nil || len(q.exec.Results) != 1 || q.exec.Results[0].Rows[0][0].Text != "5" {
 		t.Fatalf("edited block result = %+v", q.exec)
 	}
-	// With a single block, inline bars are hidden but Run Block still works.
+	// With a single block, the block hover bar stays hidden but Run Block
+	// still works.
 	q.ed.Select(0, q.ed.Buffer.Len())
 	q.ed.Insert("SELECT 42 AS answer;")
 	tt.Frame()

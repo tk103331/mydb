@@ -79,16 +79,19 @@ func (a *App) queryView(c *ui.Context, tab *Tab) {
 
 	ed := func() {
 		box := ui.Column(c).FillHeight().Children(func() {
-			q.ed.Placeholder = a.T("editor_placeholder")
-			q.ed.Font.Size, q.ed.SoftWrap = float32(a.editorSize), a.softWrap
-			q.ed.Label = "SQL editor"
-			a.installSQLBlockDecorations(c, tab, blocks, activeBlock)
-			view := editor.View(c, q.ed).Grow(1).FillWidth()
-			a.trackDraft(c, q)
-			if q.focusEditor {
-				view.AutoFocus()
-				q.focusEditor = false
-			}
+			ui.Box(c).Grow(1).FillWidth().Children(func() {
+				q.ed.Placeholder = a.T("editor_placeholder")
+				q.ed.Font.Size, q.ed.SoftWrap = float32(a.editorSize), a.softWrap
+				q.ed.Label = "SQL editor"
+				a.installSQLBlockDecorations(c, tab, blocks, activeBlock)
+				view := editor.View(c, q.ed).Fill()
+				a.trackDraft(c, q)
+				if q.focusEditor {
+					view.AutoFocus()
+					q.focusEditor = false
+				}
+				a.sqlEditorOverlay(c, tab, blocks, view)
+			})
 		})
 		_ = box
 	}

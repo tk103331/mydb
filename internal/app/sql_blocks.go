@@ -140,70 +140,287 @@ func (a *App) runBlockAtLine(tab *Tab, line int) {
 	a.runSQLBlock(tab, blocks[idx])
 }
 
-// installSQLBlockDecorations adds inline Run-block bars, gutter marks and
-// current-block highlighting to the SQL editor. It runs before the editor
-// view is built each frame so edits, selections and theme changes stay in sync.
+// installSQLBlockDecorations marks statement blocks in the SQL editor
+// with gutter marks and active-block highlighting. The action bar floats
+// over the hovered block (or selection) and is built by sqlEditorOverlay.
 func (a *App) installSQLBlockDecorations(c *ui.Context, tab *Tab, blocks []sqlBlock, active int) {
 	q := tab.Query
 	t := c.Theme()
-	if len(blocks) < 2 {
-		q.ed.SetBlocks(nil)
-		q.ed.LineBackgrounds = nil
-		q.ed.GutterMarks = nil
-	} else {
-		edBlocks := make([]editor.Block, 0, len(blocks))
-		marks := make([]editor.GutterMark, 0, len(blocks))
-		for _, blk := range blocks {
-			blk := blk
-			marks = append(marks, editor.GutterMark{Line: blk.StartLine, Color: t.Accent.Alpha(0.55)})
-			edBlocks = append(edBlocks, editor.Block{
-				Line: blk.StartLine, Above: true, Height: 26, Interactive: true,
-				Label: a.Tf("block_bar", blk.Index),
-				Content: func(cc *ui.Context, e ui.Element, _ editor.Block) {
-					a.sqlBlockBar(cc, e, tab, blk)
-				},
-			})
-		}
-		q.ed.SetBlocks(edBlocks)
-		q.ed.GutterMarks = marks
-		var bgs []editor.LineBackground
-		if active >= 0 && active < len(blocks) {
-			blk := blocks[active]
-			bgs = append(bgs, editor.LineBackground{First: blk.StartLine, Last: blk.EndLine, Color: t.Accent.Alpha(0.055)})
-		}
-		q.ed.LineBackgrounds = bgs
-	}
+	q.ed.SetBlocks(nil)
+	q.ed.GutterMarks = nil
+	q.ed.LineBackgrounds = nil
 	q.ed.OnGutterClick = func(line int) { a.runBlockAtLine(tab, line) }
+	if len(blocks) < 2 {
+		return
+	}
+	marks := make([]editor.GutterMark, 0, len(blocks))
+	for _, blk := range blocks {
+		marks = append(marks, editor.GutterMark{Line: blk.StartLine, Color: t.Accent.Alpha(0.55)})
+	}
+	q.ed.GutterMarks = marks
+	if active >= 0 && active < len(blocks) {
+		blk := blocks[active]
+		q.ed.LineBackgrounds = []editor.LineBackground{{First: blk.StartLine, Last: blk.EndLine, Color: t.Accent.Alpha(0.055)}}
+	}
 }
 
-func (a *App) sqlBlockBar(c *ui.Context, e ui.Element, tab *Tab, blk sqlBlock) {
+// sqlBarAction is one button of the floating SQL action bar.
+type sqlBarAction struct {
+	icon     *ui.SVG
+	text     string
+	label    string
+	tooltip  string
+	primary  bool
+	disabled bool
+	run      func()
+}
+
+// sqlEditorOverlay draws the floating action bar above a text selection, or
+// above the statement block under the pointer. It is a sibling of the editor
+// so it floats over the text instead of taking a line of its own.
+func (a *App) sqlEditorOverlay(c *ui.Context, tab *Tab, blocks []sqlBlock, view ui.Element) {
 	q := tab.Query
+	if q == nil || q.ed == nil {
+		return
+	}
+	// A selection takes precedence over block hover and keeps the same
+	// action bar shape.
+	if sel := q.ed.Selection(); !sel.Empty() {
+		q.hoverBlock = 0
+		selected := q.ed.SelectedText()
+		if strings.TrimSpace(selected) == "" {
+			return
+		}
+		rect, ok := q.ed.Rect(sel.Start())
+		if !ok {
+			return
+		}
+		x, y, visible := a.sqlFloatingAnchor(view, rect)
+		if !visible {
+			return
+		}
+		meta := a.T("selection_meta") + " " + sqlOffsetRange(q.ed, sel.Start(), sel.End())
+		if conn := a.conns[q.connID]; conn != nil {
+			if word := sqlutil.FirstWord(strings.TrimSpace(selected), dialectOf(conn.cfg)); word != "" {
+				meta += " " + word
+			}
+		}
+		a.sqlFloatingBar(c, x, y, false, meta, a.T("selection_bar"), []sqlBarAction{
+			{icon: icPlay, text: a.T("run_selection"), label: a.T("selection_run"), tooltip: a.T("run_selection_tooltip"), primary: true, disabled: q.running, run: func() { a.runQuery(tab) }},
+			{icon: icPlan, text: a.T("explain"), label: a.T("selection_explain"), tooltip: a.T("explain_tooltip"), disabled: q.running, run: func() { a.explainQuery(tab) }},
+			{icon: icFormat, text: a.T("format"), label: a.T("selection_format"), tooltip: a.T("format_tooltip"), run: func() { a.formatSQL(tab) }},
+			{icon: icCopy, text: a.T("copy_tsv"), label: a.T("selection_copy"), tooltip: a.T("copy_sql"), run: func() {
+				c.WriteClipboard(q.ed.SelectedText())
+				a.notify(a.T("result_copied"))
+			}},
+		})
+		return
+	}
+
+	if len(blocks) < 2 {
+		q.hoverBlock = 0
+		return
+	}
+
+	_, py, _ := view.PointerPosition()
+	overEditor := view.Hovered()
+	if overEditor {
+		line := sqlEditorLineAtY(q.ed, py)
+		if idx := sqlBlockIndexContainingLine(blocks, line); idx >= 0 {
+			q.hoverBlock = blocks[idx].Index
+		} else {
+			q.hoverBlock = 0
+		}
+	}
+	if q.hoverBlock <= 0 || q.hoverBlock > len(blocks) {
+		q.hoverBlock = 0
+		return
+	}
+	blk := blocks[q.hoverBlock-1]
+	rect, ok := q.ed.Rect(blk.Start)
+	if !ok {
+		q.hoverBlock = 0
+		return
+	}
+	_, y, visible := a.sqlFloatingAnchor(view, rect)
+	if !visible {
+		q.hoverBlock = 0
+		return
+	}
+	meta := fmt.Sprintf("%s  %s", a.Tf("block_button", blk.Index), sqlLineRange(blk.StartLine, blk.EndLine))
+	if conn := a.conns[q.connID]; conn != nil {
+		if word := sqlutil.FirstWord(blk.Text, dialectOf(conn.cfg)); word != "" {
+			meta += "  " + word
+		}
+	}
+	// Right-align block actions over the block's top edge so the bar does
+	// not cover the left part of the preceding statement while hovering.
+	bar := a.sqlFloatingBar(c, 0, y, true, meta, a.Tf("block_bar", blk.Index), []sqlBarAction{
+		{icon: icPlay, text: a.T("run"), label: a.Tf("block_run", blk.Index), tooltip: a.T("block_run_tooltip"), primary: true, disabled: q.running, run: func() { a.runSQLBlock(tab, blk) }},
+		{icon: icPlan, text: a.T("explain"), label: a.Tf("block_explain", blk.Index), tooltip: a.T("explain_tooltip"), disabled: q.running, run: func() { a.explainSQLBlock(tab, blk) }},
+		{icon: icFormat, text: a.T("format"), label: a.Tf("block_format", blk.Index), tooltip: a.T("format_tooltip"), run: func() { a.formatSQLBlock(tab, blk) }},
+		{icon: icCopy, text: a.T("copy_tsv"), label: a.Tf("block_copy", blk.Index), tooltip: a.T("copy_sql"), run: func() {
+			c.WriteClipboard(strings.TrimSpace(blk.Text))
+			a.notify(a.T("result_copied"))
+		}},
+	})
+	// When the pointer leaves the editor for the floating bar itself the
+	// bar stays; when it leaves both, hide it on the next frame.
+	if !overEditor && !bar.Hovered() {
+		q.hoverBlock = 0
+		c.Invalidate()
+	}
+}
+
+// sqlFloatingAnchor places a bar just above rect, clamped into the editor.
+func (a *App) sqlFloatingAnchor(view ui.Element, rect ui.Rect) (x, y float32, visible bool) {
+	if rect.Y+rect.H <= 0 {
+		return 0, 0, false
+	}
+	x = max(10, rect.X)
+	if b := view.Bounds(); b.W > 0 {
+		x = min(x, max(10, b.W-340))
+	}
+	y = rect.Y - 32
+	if y < 2 {
+		y = 2
+	}
+	return x, y, true
+}
+
+// sqlFloatingBar builds the elevated action bar shared by statement blocks
+// and text selections.
+func (a *App) sqlFloatingBar(c *ui.Context, x, y float32, rightAlign bool, meta, label string, actions []sqlBarAction) ui.Element {
 	t := c.Theme()
-	e.Children(func() {
-		row := ui.Row(c).FillWidth().Height(26).Padding(0, 8).Gap(8).AlignItems(ui.Center).
-			Background(t.Accent.Alpha(0.045))
-		row.Children(func() {
-			btn := ui.ButtonBase(c).Height(20).Padding(0, 7).Gap(4).Radius(4).
-				Border(1, t.Border).Background(t.Background).
-				Label(a.Tf("block_run", blk.Index)).Tooltip(a.T("block_run_tooltip")).
-				KeepFocus().Disabled(q.running)
-			btn.Children(func() {
-				ui.Icon(c, icPlay).Size(9, 9).TextColor(t.Accent)
-				ui.Text(c, a.Tf("block_button", blk.Index)).FontSize(11).FontWeight(550).SingleLine()
-			})
-			if btn.Clicked() {
-				a.runSQLBlock(tab, blk)
+	bar := ui.Row(c).Key("sql floating actions").Absolute().Top(y).Height(28).
+		Padding(0, 5).Gap(2).AlignItems(ui.Center).Radius(7).
+		Background(t.Background).Border(1, t.Border).
+		Shadow(0, 2, 10, 0, ui.RGBA(0, 0, 0, 0.16)).Label(label)
+	if rightAlign {
+		bar.Right(14)
+	} else {
+		bar.Left(x)
+	}
+	bar.Children(func() {
+		ui.Text(c, meta).FontSize(11).FontWeight(600).TextColor(t.TextMuted).SingleLine().Padding(0, 3, 0, 5)
+		ui.Box(c).Width(1).Height(14).Background(t.Border).Shrink(0)
+		for _, act := range actions {
+			act := act
+			btn := ui.ButtonBase(c).Height(22).Padding(0, 6).Gap(4).Radius(4).
+				Label(act.label).Tooltip(act.tooltip).KeepFocus().Disabled(act.disabled)
+			color := t.Text
+			if act.primary {
+				color = t.Accent
+				btn.Border(1, t.Accent.Alpha(0.28)).Background(t.Accent.Alpha(0.08))
 			}
-			rangeText := fmt.Sprintf("L%d", blk.StartLine+1)
-			if blk.EndLine > blk.StartLine {
-				rangeText = fmt.Sprintf("L%d–%d", blk.StartLine+1, blk.EndLine+1)
-			}
-			ui.Text(c, rangeText).FontSize(10.5).TextColor(t.TextMuted).SingleLine()
-			if conn := a.conns[q.connID]; conn != nil {
-				if word := sqlutil.FirstWord(blk.Text, dialectOf(conn.cfg)); word != "" {
-					ui.Text(c, word).FontSize(10.5).FontWeight(600).TextColor(t.TextMuted).SingleLine()
+			if btn.Pressed() {
+				if act.primary {
+					btn.Background(t.Accent.Alpha(0.18))
+				} else {
+					btn.Background(t.SurfacePressed)
+				}
+			} else if btn.Hovered() {
+				if act.primary {
+					btn.Background(t.Accent.Alpha(0.16))
+				} else {
+					btn.Background(t.SurfaceHover)
 				}
 			}
-		})
+			btn.Children(func() {
+				ui.Icon(c, act.icon).Size(11, 11).TextColor(color)
+				ui.Text(c, act.text).FontSize(11).FontWeight(550).TextColor(color).SingleLine()
+			})
+			if btn.Clicked() && act.run != nil {
+				act.run()
+			}
+		}
 	})
+	return bar
+}
+
+// sqlEditorLineAtY maps a pointer Y in the editor to a buffer line.
+func sqlEditorLineAtY(st *editor.State, y float32) int {
+	if st == nil || st.Buffer == nil {
+		return -1
+	}
+	n := st.Buffer.LineCount()
+	if n <= 0 {
+		return -1
+	}
+	cy := float64(y) + st.ScrollY()
+	if cy < 0 || cy >= st.LineTop(n) {
+		return -1
+	}
+	lo, hi := 0, n-1
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		if st.LineTop(mid) <= cy {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	return lo
+}
+
+func sqlBlockIndexContainingLine(blocks []sqlBlock, line int) int {
+	if line < 0 {
+		return -1
+	}
+	for i, blk := range blocks {
+		if line >= blk.StartLine && line <= blk.EndLine {
+			return i
+		}
+	}
+	return -1
+}
+
+func sqlLineRange(startLine, endLine int) string {
+	if endLine > startLine {
+		return fmt.Sprintf("L%d–%d", startLine+1, endLine+1)
+	}
+	return fmt.Sprintf("L%d", startLine+1)
+}
+
+func sqlOffsetRange(st *editor.State, start, end int) string {
+	if st == nil || st.Buffer == nil {
+		return ""
+	}
+	if end > start {
+		end--
+	}
+	s := st.Buffer.Pos(start).Line
+	e := st.Buffer.Pos(max(start, end)).Line
+	return sqlLineRange(s, e)
+}
+
+func (a *App) explainSQLBlock(tab *Tab, blk sqlBlock) {
+	if tab == nil || tab.Query == nil || tab.Query.running {
+		return
+	}
+	text := strings.TrimSpace(blk.Text)
+	if text == "" {
+		a.notify(a.T("nothing_to_run"))
+		return
+	}
+	a.prepareVariables(tab, "explain", text)
+}
+
+func (a *App) formatSQLBlock(tab *Tab, blk sqlBlock) {
+	if tab == nil || tab.Query == nil {
+		return
+	}
+	q := tab.Query
+	d := sqlutil.Postgres
+	if conn := a.conns[q.connID]; conn != nil {
+		d = dialectOf(conn.cfg)
+	}
+	src := q.ed.Buffer.Slice(blk.Start, blk.End)
+	out := strings.TrimRight(sqlutil.Format(src, d), "\n")
+	if strings.TrimSpace(out) == "" || out == src {
+		a.notify(a.T("format_no_change"))
+		return
+	}
+	q.ed.Buffer.Edit(editor.Edit{Start: blk.Start, End: blk.End, Text: out})
+	a.notify(a.T("sql_formatted"))
 }

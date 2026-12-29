@@ -91,6 +91,7 @@ type QueryTab struct {
 	blocksVersion uint64
 	blocksDialect sqlutil.Dialect
 	blocksInit    bool
+	hoverBlock    int // 1-based block with the floating action bar, 0 for none
 }
 
 // TableTab is a paged view of one table, with a structure sub-view.
