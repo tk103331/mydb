@@ -4,6 +4,21 @@ All notable changes to MyDB are documented in this file. The section of the
 current version is included in the release notes of updates built with
 `go tool mygo build`.
 
+## 0.7.1
+
+### SQL editor
+
+- **Floating statement-block actions**: hovering a statement block in a
+  multi-block script now floats a compact elevated action bar above it with
+  **Run**, **Explain**, **Format** and **Copy SQL**, instead of keeping a bar
+  above every block. The bar stays while the pointer moves onto its buttons and
+  hides when the pointer leaves the editor; clicking a line number and the
+  toolbar **Run Block** shortcut keep working.
+- **Floating selection actions**: selecting SQL text shows the same action bar
+  above the selection with **Run Selection**, **Explain**, **Format** and
+  **Copy SQL**. Actions keep the selection and editor focus, and the bar follows
+  the selection while scrolling.
+
 ## 0.7.0
 
 ### Connection tree and management
