@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -187,6 +188,7 @@ func (a *App) sqlEditorOverlay(c *ui.Context, tab *Tab, blocks []sqlBlock, view 
 	// action bar shape.
 	if sel := q.ed.Selection(); !sel.Empty() {
 		q.hoverBlock = 0
+		q.hoverHideAt = time.Time{}
 		selected := q.ed.SelectedText()
 		if strings.TrimSpace(selected) == "" {
 			return
@@ -203,7 +205,7 @@ func (a *App) sqlEditorOverlay(c *ui.Context, tab *Tab, blocks []sqlBlock, view 
 		if !ok {
 			lastRect = rect
 		}
-		x, y, visible := a.sqlFloatingAnchor(view, q.ed, rect, lastRect)
+		x, y, visible := a.sqlFloatingAnchor(view, q.ed, rect, lastRect, 4)
 		if !visible {
 			return
 		}
@@ -227,27 +229,31 @@ func (a *App) sqlEditorOverlay(c *ui.Context, tab *Tab, blocks []sqlBlock, view 
 
 	if len(blocks) < 2 {
 		q.hoverBlock = 0
+		q.hoverHideAt = time.Time{}
 		return
 	}
 
 	_, py, _ := view.PointerPosition()
 	overEditor := view.Hovered()
+	inBlock := false
 	if overEditor {
 		line := sqlEditorLineAtY(q.ed, py)
 		if idx := sqlBlockIndexContainingLine(blocks, line); idx >= 0 {
 			q.hoverBlock = blocks[idx].Index
-		} else {
-			q.hoverBlock = 0
+			inBlock = true
+			q.hoverHideAt = time.Time{}
 		}
 	}
 	if q.hoverBlock <= 0 || q.hoverBlock > len(blocks) {
 		q.hoverBlock = 0
+		q.hoverHideAt = time.Time{}
 		return
 	}
 	blk := blocks[q.hoverBlock-1]
 	rect, ok := q.ed.Rect(blk.Start)
 	if !ok {
 		q.hoverBlock = 0
+		q.hoverHideAt = time.Time{}
 		return
 	}
 	lastOff := blk.Start
@@ -258,9 +264,10 @@ func (a *App) sqlEditorOverlay(c *ui.Context, tab *Tab, blocks []sqlBlock, view 
 	if !ok {
 		lastRect = rect
 	}
-	_, y, visible := a.sqlFloatingAnchor(view, q.ed, rect, lastRect)
+	_, y, visible := a.sqlFloatingAnchor(view, q.ed, rect, lastRect, 0)
 	if !visible {
 		q.hoverBlock = 0
+		q.hoverHideAt = time.Time{}
 		return
 	}
 	meta := fmt.Sprintf("%s  %s", a.Tf("block_button", blk.Index), sqlLineRange(blk.StartLine, blk.EndLine))
@@ -280,18 +287,30 @@ func (a *App) sqlEditorOverlay(c *ui.Context, tab *Tab, blocks []sqlBlock, view 
 			a.notify(a.T("result_copied"))
 		}},
 	})
-	// When the pointer leaves the editor for the floating bar itself the
-	// bar stays; when it leaves both, hide it on the next frame.
-	if !overEditor && !bar.Hovered() {
-		q.hoverBlock = 0
-		c.Invalidate()
+	// Keep the bar while the pointer is in the block or on the bar, and for
+	// a short grace period when it passes through the boundary or a blank
+	// line on its way to the bar.
+	if inBlock || bar.Hovered() {
+		q.hoverHideAt = time.Time{}
+	} else {
+		const grace = 220 * time.Millisecond
+		if q.hoverHideAt.IsZero() {
+			q.hoverHideAt = c.Now().Add(grace)
+		}
+		if wait := q.hoverHideAt.Sub(c.Now()); wait > 0 {
+			c.After(wait)
+		} else {
+			q.hoverBlock = 0
+			q.hoverHideAt = time.Time{}
+			c.Invalidate()
+		}
 	}
 }
 
 // sqlFloatingAnchor places a bar just above first, or below last when the
 // target starts at the top edge and there is no room above, so the first
-// line is never covered.
-func (a *App) sqlFloatingAnchor(view ui.Element, st *editor.State, first, last ui.Rect) (x, y float32, visible bool) {
+// line is never covered. gap separates the bar from the target.
+func (a *App) sqlFloatingAnchor(view ui.Element, st *editor.State, first, last ui.Rect, gap float32) (x, y float32, visible bool) {
 	if first.Y+first.H <= 0 {
 		return 0, 0, false
 	}
@@ -299,7 +318,7 @@ func (a *App) sqlFloatingAnchor(view ui.Element, st *editor.State, first, last u
 	if b := view.Bounds(); b.W > 0 {
 		x = min(x, max(10, b.W-340))
 	}
-	const barH, gap = float32(28), float32(4)
+	const barH = float32(28)
 	y = first.Y - barH - gap
 	if y < 2 {
 		y = last.Y + last.H + gap

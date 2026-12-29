@@ -3,6 +3,7 @@ package app
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -72,8 +73,24 @@ func TestSQLBlockBarsAndSelectionExecution(t *testing.T) {
 	}
 	saveTesterShot(t, "sql-blocks-hover", tt)
 
-	// Moving onto the bar keeps it visible, and its Run action executes only
-	// that block.
+	// Moving onto the bar in small steps keeps it visible across the
+	// boundary, and its Run action executes only that block.
+	barRect, found := tt.Find("SQL block 2")
+	if !found {
+		t.Fatalf("hover bar missing")
+	}
+	lineOff := q.ed.Buffer.Offset(editor.Pos{Line: blocks[1].StartLine})
+	lineRect, _ := q.ed.Rect(lineOff)
+	fromX, fromY := editorRect.X+lineRect.X+30, editorRect.Y+lineRect.Y+lineRect.H/2
+	toX, toY := barRect.X+barRect.W/2, barRect.Y+barRect.H/2
+	for i := 1; i <= 8; i++ {
+		f := float32(i) / 8
+		tt.Move(fromX+(toX-fromX)*f, fromY+(toY-fromY)*f)
+		tt.Frame()
+		if _, ok := tt.Find("SQL block 2"); !ok {
+			t.Fatalf("bar disappeared while moving from block to bar at step %d", i)
+		}
+	}
 	if _, ok := tt.Find("Run block 2"); !ok {
 		t.Fatalf("hover bar run action missing")
 	}
@@ -112,8 +129,10 @@ func TestSQLBlockBarsAndSelectionExecution(t *testing.T) {
 		t.Fatalf("formatted block = %q", q.ed.Buffer.String())
 	}
 
-	// Moving away hides the bar.
+	// Moving away hides the bar after the short hover grace period.
 	tt.Move(20, 20)
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
 	tt.Frame()
 	if _, ok := tt.Find("SQL block 1"); ok {
 		t.Fatalf("block bar should hide after pointer leaves: %v", tt.Texts())
