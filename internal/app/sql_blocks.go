@@ -195,7 +195,15 @@ func (a *App) sqlEditorOverlay(c *ui.Context, tab *Tab, blocks []sqlBlock, view 
 		if !ok {
 			return
 		}
-		x, y, visible := a.sqlFloatingAnchor(view, rect)
+		lastOff := sel.Start()
+		if sel.End() > sel.Start() {
+			lastOff = sel.End() - 1
+		}
+		lastRect, ok := q.ed.Rect(lastOff)
+		if !ok {
+			lastRect = rect
+		}
+		x, y, visible := a.sqlFloatingAnchor(view, q.ed, rect, lastRect)
 		if !visible {
 			return
 		}
@@ -242,7 +250,15 @@ func (a *App) sqlEditorOverlay(c *ui.Context, tab *Tab, blocks []sqlBlock, view 
 		q.hoverBlock = 0
 		return
 	}
-	_, y, visible := a.sqlFloatingAnchor(view, rect)
+	lastOff := blk.Start
+	if blk.End > blk.Start {
+		lastOff = blk.End - 1
+	}
+	lastRect, ok := q.ed.Rect(lastOff)
+	if !ok {
+		lastRect = rect
+	}
+	_, y, visible := a.sqlFloatingAnchor(view, q.ed, rect, lastRect)
 	if !visible {
 		q.hoverBlock = 0
 		return
@@ -272,18 +288,24 @@ func (a *App) sqlEditorOverlay(c *ui.Context, tab *Tab, blocks []sqlBlock, view 
 	}
 }
 
-// sqlFloatingAnchor places a bar just above rect, clamped into the editor.
-func (a *App) sqlFloatingAnchor(view ui.Element, rect ui.Rect) (x, y float32, visible bool) {
-	if rect.Y+rect.H <= 0 {
+// sqlFloatingAnchor places a bar just above first, or below last when the
+// target starts at the top edge and there is no room above, so the first
+// line is never covered.
+func (a *App) sqlFloatingAnchor(view ui.Element, st *editor.State, first, last ui.Rect) (x, y float32, visible bool) {
+	if first.Y+first.H <= 0 {
 		return 0, 0, false
 	}
-	x = max(10, rect.X)
+	x = max(10, first.X)
 	if b := view.Bounds(); b.W > 0 {
 		x = min(x, max(10, b.W-340))
 	}
-	y = rect.Y - 32
+	const barH, gap = float32(28), float32(4)
+	y = first.Y - barH - gap
 	if y < 2 {
-		y = 2
+		y = last.Y + last.H + gap
+		if vh := float32(st.ViewportHeight()); vh > 0 && y > vh-barH-2 {
+			y = max(2, vh-barH-2)
+		}
 	}
 	return x, y, true
 }

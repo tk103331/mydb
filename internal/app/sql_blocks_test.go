@@ -95,6 +95,15 @@ func TestSQLBlockBarsAndSelectionExecution(t *testing.T) {
 		t.Fatalf("block 2 explain = %+v explain=%v", q.exec, q.explainPlan)
 	}
 	hoverLine(blocks[0].StartLine)
+	blockBar, foundBlockBar := tt.Find("SQL block 1")
+	firstBlockRect, _ := q.ed.Rect(blocks[0].Start)
+	if !foundBlockBar {
+		t.Fatalf("block 1 bar missing")
+	}
+	blockTop := editorRect.Y + firstBlockRect.Y
+	if blockBar.Y < blockTop+firstBlockRect.H && blockBar.Y+blockBar.H > blockTop {
+		t.Fatalf("block bar %+v covers first line %+v", blockBar, firstBlockRect)
+	}
 	if err := tt.Click("Format block 1"); err != nil {
 		t.Fatalf("click block 1 format: %v (%v)", err, tt.Texts())
 	}
@@ -139,8 +148,16 @@ func TestSQLBlockBarsAndSelectionExecution(t *testing.T) {
 	selStart := strings.Index(q.ed.Buffer.String(), sel)
 	q.ed.Select(selStart, selStart+len(sel))
 	tt.Frame()
-	if _, ok := tt.Find("SQL selection"); !ok || !tt.HasText("Selection L1") {
+	selBar, foundBar := tt.Find("SQL selection")
+	if !foundBar || !tt.HasText("Selection L1") {
 		t.Fatalf("selection bar missing: %v", tt.Texts())
+	}
+	// The first line must not be covered when the selection starts at the
+	// top of the editor: the bar drops below the selection instead.
+	firstRect, _ := q.ed.Rect(selStart)
+	firstTop := editorRect.Y + firstRect.Y
+	if selBar.Y < firstTop+firstRect.H && selBar.Y+selBar.H > firstTop {
+		t.Fatalf("selection bar %+v covers first selected line %+v", selBar, ui.Rect{X: editorRect.X + firstRect.X, Y: firstTop, W: firstRect.W, H: firstRect.H})
 	}
 	if _, ok := tt.Find("SQL block 2"); ok {
 		t.Fatalf("block bar should yield to selection")
