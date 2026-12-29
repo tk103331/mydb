@@ -1,0 +1,12 @@
+# Additional demo keys (idempotent)
+SET cache:homepage '<html><body>MyDB Demo</body></html>' EX 7200
+HSET user:1:preferences theme dark language zh-CN page_size 50
+DEL products:featured
+RPUSH products:featured product:1 product:2 product:3 product:4
+DEL tags:active
+SADD tags:active sql mysql postgres mongodb redis elasticsearch
+DEL metrics:orders:by_status
+ZADD metrics:orders:by_status 7 paid 4 shipped 2 pending 1 cancelled
+DEL audit:events
+XADD audit:events * type seed_started source mysql
+XADD audit:events * type demo_loaded users 10 orders 15

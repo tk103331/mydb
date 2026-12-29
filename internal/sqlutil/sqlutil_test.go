@@ -169,3 +169,48 @@ SELECT 1;`
 		t.Fatalf("normal split = %#v", got)
 	}
 }
+
+func TestSpansDelimiterAndRoutines(t *testing.T) {
+	script := `CREATE TABLE t (id INT);
+DELIMITER ;;
+CREATE PROCEDURE p()
+BEGIN
+  SELECT 1;
+  SELECT 2;
+END;;
+DELIMITER ;
+CREATE TRIGGER trg BEFORE INSERT ON t FOR EACH ROW
+BEGIN
+  SET NEW.id = 1;
+  SET NEW.id = 2;
+END;
+INSERT INTO t VALUES (3);`
+	spans := Spans(script, MySQL)
+	if len(spans) != 4 {
+		t.Fatalf("got %d spans: %#v", len(spans), spans)
+	}
+	if spans[0].Text != "CREATE TABLE t (id INT)" {
+		t.Fatalf("span 0 = %q", spans[0].Text)
+	}
+	if !strings.HasPrefix(spans[1].Text, "CREATE PROCEDURE p()") || !strings.Contains(spans[1].Text, "SELECT 2;") || strings.HasSuffix(spans[1].Text, ";") {
+		t.Fatalf("procedure span = %q", spans[1].Text)
+	}
+	if !strings.HasPrefix(spans[2].Text, "CREATE TRIGGER trg") || !strings.HasSuffix(spans[2].Text, "END") {
+		t.Fatalf("trigger span = %q", spans[2].Text)
+	}
+	if spans[3].Text != "INSERT INTO t VALUES (3)" {
+		t.Fatalf("span 3 = %q", spans[3].Text)
+	}
+	// The offsets still map to the same source text.
+	for _, sp := range spans {
+		if script[sp.Start:sp.End] != sp.Text {
+			t.Fatalf("span offsets mismatch: %q vs %q", script[sp.Start:sp.End], sp.Text)
+		}
+	}
+	// Procedure without DELIMITER still keeps its BEGIN...END body together.
+	noDelim := "CREATE PROCEDURE p() BEGIN SELECT 1; SELECT 2; END; SELECT 3;"
+	sp2 := Spans(noDelim, MySQL)
+	if len(sp2) != 2 || !strings.HasSuffix(sp2[0].Text, "END") || sp2[1].Text != "SELECT 3" {
+		t.Fatalf("routine without delimiter = %#v", sp2)
+	}
+}

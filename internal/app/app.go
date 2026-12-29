@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -54,6 +55,7 @@ type Conn struct {
 	password string
 
 	namespaces    []database.Namespace
+	schemaObjects map[string][]database.SchemaObject
 	loadingSchema bool
 	schemaErr     string
 	schemaSeq     int
@@ -456,6 +458,14 @@ func (a *App) connectionForActive() *Conn {
 	return a.selected()
 }
 
+func (a *App) supportsSQLTools(conn *Conn) bool {
+	return conn != nil && conn.sess != nil && !conn.isMongo() && !conn.isRedis()
+}
+
+func (a *App) supportsServerInfo(conn *Conn) bool {
+	return conn != nil && (conn.sess != nil || conn.mongo != nil || conn.redis != nil)
+}
+
 // selected returns the selected connection's runtime state, if any.
 func (a *App) selected() *Conn {
 	if a.selectedConn == "" {
@@ -723,6 +733,7 @@ func (a *App) connect(conn *Conn) {
 					c.status = ConnReady
 					c.errMsg = ""
 					c.namespaces = nil
+					c.schemaObjects = nil
 					c.schemaErr = ""
 					c.treeGen++
 					c.outline.Generation = c.treeGen
@@ -867,9 +878,19 @@ func (a *App) loadSchema(conn *Conn) {
 	conn.loadingSchema = true
 	conn.schemaErr = ""
 	a.runAsync(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
 		nss, err := sess.Inspect(ctx)
+		var objsByNS map[string][]database.SchemaObject
+		if err == nil {
+			objsByNS = map[string][]database.SchemaObject{}
+			for _, ns := range nss {
+				objs, oerr := sess.ListObjects(ctx, ns.Name)
+				if oerr == nil && len(objs) > 0 {
+					objsByNS[ns.Name] = objs
+				}
+			}
+		}
 		a.post(func() {
 			c := a.conns[id]
 			if c == nil || c.sess != sess || c.schemaSeq != seq {
@@ -882,6 +903,7 @@ func (a *App) loadSchema(conn *Conn) {
 				return
 			}
 			c.namespaces = nss
+			c.schemaObjects = objsByNS
 			a.resumeTableTabs(id, nil)
 			c.treeGen++
 			c.outline.Generation = c.treeGen
@@ -893,6 +915,9 @@ func (a *App) loadSchema(conn *Conn) {
 					nonEmpty++
 					only = ns.Name
 				}
+				// Keep the common table and view folders open by default.
+				c.outline.Open.Add(catKey(ns.Name, "tables"))
+				c.outline.Open.Add(catKey(ns.Name, "views"))
 			}
 			if nonEmpty == 1 {
 				c.outline.Open.Add(nsKey(only))
@@ -997,8 +1022,14 @@ func (a *App) tableOf(conn *Conn, ns, name string) *database.Table {
 	return database.FindTable(conn.namespaces, ns, name)
 }
 
-func nsKey(name string) string     { return "ns:" + name }
-func tbKey(ns, name string) string { return "tb:" + ns + "\x00" + name }
+func nsKey(name string) string         { return "ns:" + name }
+func tbKey(ns, name string) string     { return "tb:" + ns + "\x00" + name }
+func catKey(ns, kind string) string    { return "cat:" + ns + "\x00" + kind }
+func objKey(ns string, idx int) string { return "obj:" + ns + "\x00" + strconv.Itoa(idx) }
+func queryTabKey(id string) string     { return "qtab:" + id }
+func snippetKey(id string) string      { return "snip:" + id }
+func newQueryKey(ns string) string     { return "newq:" + ns }
+func usersKey(ns string) string        { return "users:" + ns }
 
 func parseKey(k string) (kind, ns, name string) {
 	if strings.HasPrefix(k, "ns:") {
@@ -1463,6 +1494,9 @@ func (a *App) commandPalette(c *ui.Context) {
 	qt := a.activeQuery()
 	tt := a.activeTableTab()
 	grid := a.activeGrid()
+	curConn := a.connectionForActive()
+	sqlTools := a.supportsSQLTools(curConn)
+	serverInfo := a.supportsServerInfo(curConn)
 	newTab := command.Item{ID: "new-query", Title: a.newTabLabel(), Keywords: "sql editor tab", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyT}}
 	switch conn := a.newTabConnection(); {
 	case conn == nil:
@@ -1492,7 +1526,7 @@ func (a *App) commandPalette(c *ui.Context) {
 		{ID: "save-sql", Title: a.T("cmd_save_sql"), Keywords: "file write script", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyS}, Disabled: qt == nil},
 		{ID: "save-sql-as", Title: a.T("cmd_save_sql_as"), Keywords: "file write script", Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyS}, Disabled: qt == nil},
 		{ID: "run", Title: a.T("cmd_run"), Keywords: "execute sql", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyEnter}, Disabled: qt == nil},
-		{ID: "run-current", Title: a.T("cmd_run_current"), Keywords: "execute statement cursor sql", Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyEnter}, Disabled: qt == nil},
+		{ID: "run-current", Title: a.T("cmd_run_current"), Keywords: "execute statement block cursor sql", Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyEnter}, Disabled: qt == nil},
 		{ID: "format-sql", Title: a.T("cmd_format"), Keywords: "format pretty beautify indent sql", Shortcut: command.Shortcut{Mods: ui.Alt | ui.Shift, Key: ui.KeyF}, Disabled: qt == nil},
 		{ID: "refresh", Title: a.T("cmd_refresh"), Keywords: "reload schema table", Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyR}},
 		{ID: "history", Title: a.T("cmd_history"), Keywords: "past queries log", Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyH}},
@@ -1503,13 +1537,15 @@ func (a *App) commandPalette(c *ui.Context) {
 		{ID: "export-config", Title: a.T("cmd_export_config"), Keywords: "configuration connections preferences export backup json"},
 		{ID: "check-updates", Title: a.T("cmd_check_updates"), Keywords: "update upgrade version release about"},
 		{ID: "dump-db", Title: a.T("cmd_dump_db"), Keywords: "export dump sql backup schema data", Disabled: !a.canDump(a.selected())},
-		{ID: "restore-db", Title: a.T("cmd_restore_db"), Keywords: "restore import backup sql schema data", Disabled: a.activeTabRef() == nil},
-		{ID: "activity", Title: a.T("activity_title"), Keywords: "server sessions processes locks monitor", Disabled: a.activeTabRef() == nil},
-		{ID: "users", Title: a.T("users_title"), Keywords: "user role permission grant privileges account", Disabled: a.activeTabRef() == nil},
-		{ID: "transfer", Title: a.T("transfer_title"), Keywords: "copy migrate transfer rows tables cross database", Disabled: a.activeTabRef() == nil},
-		{ID: "diff", Title: a.T("diff_title"), Keywords: "schema compare migration structure alter columns constraints", Disabled: a.activeTabRef() == nil},
-		{ID: "data-diff", Title: a.T("datadiff_title"), Keywords: "compare data rows values table diff", Disabled: a.activeTabRef() == nil},
-		{ID: "server-info", Title: a.T("serverinfo_title"), Keywords: "server database size version uptime connections dashboard status metrics", Disabled: a.activeTabRef() == nil},
+		{ID: "restore-db", Title: a.T("cmd_restore_db"), Keywords: "restore import backup sql schema data", Disabled: !sqlTools || curConn.cfg.ReadOnly},
+		{ID: "objects", Title: a.T("objects_menu") + "…", Keywords: "database objects views functions procedures triggers sequences schema", Disabled: curConn == nil || curConn.sess == nil},
+		{ID: "er", Title: a.T("er_menu") + "…", Keywords: "er diagram relationships foreign keys schema", Disabled: curConn == nil || curConn.sess == nil},
+		{ID: "activity", Title: a.T("activity_title") + "…", Keywords: "server sessions processes locks monitor", Disabled: !sqlTools},
+		{ID: "users", Title: a.T("users_title") + "…", Keywords: "user role permission grant privileges account mysql postgres", Disabled: !sqlTools},
+		{ID: "transfer", Title: a.T("transfer_title") + "…", Keywords: "copy migrate transfer rows tables cross database", Disabled: !sqlTools},
+		{ID: "diff", Title: a.T("diff_title") + "…", Keywords: "schema compare migration structure alter columns constraints", Disabled: !sqlTools},
+		{ID: "data-diff", Title: a.T("datadiff_title") + "…", Keywords: "compare data rows values table diff", Disabled: !sqlTools},
+		{ID: "server-info", Title: a.T("serverinfo_title") + "…", Keywords: "server database size version uptime connections dashboard status metrics", Disabled: !serverInfo},
 		{ID: "new-table", Title: a.T("cmd_new_table"), Keywords: "create table designer schema ddl", Disabled: !a.canCreateTable(a.selected())},
 		{ID: "export-table-csv", Title: a.T("cmd_export_table_csv"), Keywords: "download save csv table", Disabled: tt == nil},
 		{ID: "export-table-json", Title: a.T("cmd_export_table_json"), Keywords: "download save json table", Disabled: tt == nil},
@@ -1599,9 +1635,37 @@ func (a *App) commandPalette(c *ui.Context) {
 			if conn := a.connectionForActive(); conn != nil {
 				a.openRestoreDialog(conn)
 			}
+		case "objects":
+			if conn := a.connectionForActive(); conn != nil {
+				a.openObjectBrowser(conn.cfg.ID, defaultDumpNamespace(conn))
+			}
+		case "er":
+			if conn := a.connectionForActive(); conn != nil {
+				a.openERDiagram(conn.cfg.ID, defaultDumpNamespace(conn))
+			}
 		case "activity":
 			if conn := a.connectionForActive(); conn != nil {
 				a.openActivityDialog(conn)
+			}
+		case "users":
+			if conn := a.connectionForActive(); conn != nil {
+				a.openUsersDialog(conn)
+			}
+		case "transfer":
+			if conn := a.connectionForActive(); conn != nil {
+				a.openTransferDialog(conn)
+			}
+		case "diff":
+			if conn := a.connectionForActive(); conn != nil {
+				a.openSchemaDiff(conn)
+			}
+		case "data-diff":
+			if conn := a.connectionForActive(); conn != nil {
+				a.openDataDiff(conn)
+			}
+		case "server-info":
+			if conn := a.connectionForActive(); conn != nil {
+				a.openServerInfo(conn)
 			}
 		case "new-table":
 			if conn := a.selected(); a.canCreateTable(conn) {

@@ -170,6 +170,13 @@ func TestLiveNewEnginesBrowserUI(t *testing.T) {
 				t.Fatalf("%s schema missing table: %+v", tc.name, conn.namespaces)
 			}
 			if !tt.HasText(tc.table) {
+				// Servers that already hold other databases keep namespaces
+				// collapsed, so open the seeded one before looking for its table.
+				conn.outline.Open.Add(nsKey(tc.schema))
+				conn.treeGen++
+				tt.Frame()
+			}
+			if !tt.HasText(tc.table) {
 				t.Fatalf("%s sidebar missing table: %v", tc.name, tt.Texts())
 			}
 			if !a.canCreateTable(conn) {

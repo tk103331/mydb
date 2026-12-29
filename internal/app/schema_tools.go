@@ -123,11 +123,18 @@ func (a *App) objectBrowserDialog(c *ui.Context) {
 				ui.Text(c, a.T("objects_title")).FontSize(17).FontWeight(650)
 				ui.Text(c, b.ns).FontSize(12).TextColor(t.TextMuted)
 				ui.Spacer(c)
-				for _, k := range []string{"view", "function", "procedure", "trigger", "sequence"} {
-					if ui.Button(c, a.T("object_"+k)).Padding(3, 8).Height(27).FontSize(12).Clicked() {
+				kind := databaseKindOf(a.conns[b.connID].cfg)
+				kinds := []string{"view", "function", "procedure", "trigger"}
+				if kind == database.MySQL || kind == database.MariaDB || kind == database.TiDB || kind == database.OceanBase || kind == database.SingleStore {
+					kinds = append(kinds, "event")
+				}
+				kinds = append(kinds, "sequence")
+				for _, k := range kinds {
+					btn := ui.Button(c, a.T("object_"+k)).Padding(3, 8).Height(27).FontSize(12).Disabled(a.blocked(a.conns[b.connID]))
+					if btn.Clicked() {
 						b.kind = k
 						b.editor = &objectEditor{connID: b.connID, ns: b.ns, kind: k, name: ""}
-						b.editor.definition = database.CreateObjectTemplate(databaseKindOf(a.conns[b.connID].cfg), k, b.ns, "")
+						b.editor.definition = database.CreateObjectTemplate(kind, k, b.ns, "")
 					}
 				}
 			})
@@ -258,7 +265,7 @@ func (a *App) saveSchemaObject(b *objectBrowser, e *objectEditor) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		var resErr error
-		isRoutine := e.kind == "function" || e.kind == "procedure" || e.kind == "trigger"
+		isRoutine := e.kind == "function" || e.kind == "procedure" || e.kind == "trigger" || e.kind == "event"
 		replaceable := strings.Contains(upper, "OR ALTER") || strings.Contains(upper, "OR REPLACE")
 		switch {
 		case strings.Contains(upper, "DELIMITER"):
@@ -389,6 +396,71 @@ func (a *App) dropSchemaObject(b *objectBrowser, o database.SchemaObject) {
 			a.invalidate()
 		})
 	})
+}
+
+// openNewSchemaObject opens the schema object editor with a template for a
+// new view, function, procedure, trigger, event or sequence.
+func (a *App) openNewSchemaObject(conn *Conn, ns, kind string) {
+	if conn == nil || conn.sess == nil || a.blocked(conn) {
+		return
+	}
+	b := &objectBrowser{connID: conn.cfg.ID, ns: ns, kind: kind, loading: true}
+	b.editor = &objectEditor{
+		connID:     conn.cfg.ID,
+		ns:         ns,
+		kind:       kind,
+		name:       "",
+		definition: database.CreateObjectTemplate(databaseKindOf(conn.cfg), kind, ns, ""),
+	}
+	a.objectBrowser = b
+	a.loadObjects(b)
+}
+
+// openSchemaObjectEditor opens the object browser editor on an existing schema
+// object, prompting for the full definition where metadata omits it.
+func (a *App) openSchemaObjectEditor(conn *Conn, obj database.SchemaObject) {
+	if conn == nil || conn.sess == nil {
+		return
+	}
+	def := obj.Definition
+	missingDef := false
+	if obj.Kind == "view" && def != "" && !strings.HasPrefix(strings.ToUpper(strings.TrimSpace(def)), "CREATE") {
+		def = "CREATE OR REPLACE VIEW " + databaseKindOf(conn.cfg).QuoteQualified(obj.Namespace, obj.Name) + " AS\n" + def
+	} else if def == "" || !strings.HasPrefix(strings.ToUpper(strings.TrimSpace(def)), "CREATE") {
+		def = ""
+		missingDef = true
+	}
+	b := &objectBrowser{connID: conn.cfg.ID, ns: obj.Namespace, kind: obj.Kind, loading: true}
+	ed := &objectEditor{
+		connID:     conn.cfg.ID,
+		ns:         obj.Namespace,
+		kind:       obj.Kind,
+		name:       obj.Name,
+		definition: def,
+		original:   def,
+		editing:    true,
+	}
+	if missingDef {
+		ed.errMsg = a.T("object_definition_missing")
+	}
+	b.editor = ed
+	a.objectBrowser = b
+	a.loadObjects(b)
+}
+
+// askDropSchemaObject confirms and drops a schema object from the tree.
+func (a *App) askDropSchemaObject(conn *Conn, obj database.SchemaObject) {
+	if conn == nil || conn.sess == nil || a.blocked(conn) {
+		return
+	}
+	b := &objectBrowser{connID: conn.cfg.ID, ns: obj.Namespace}
+	a.confirm = &Confirm{
+		Title:       a.Tf("object_drop_title", obj.Name),
+		Body:        a.T("object_drop_body"),
+		Buttons:     []string{a.T("cancel"), a.T("delete")},
+		Destructive: true,
+		OnConfirm:   func() { a.dropSchemaObject(b, obj) },
+	}
 }
 
 func (a *App) openNamespaceDialog(connID, action, ns string) {

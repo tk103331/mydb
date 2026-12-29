@@ -21,7 +21,7 @@ import (
 
 // version is the app version, matching mygo.json. Release builds may
 // override it with -ldflags "-X main.version=...".
-var version = "0.6.0"
+var version = "0.7.0"
 
 //go:embed mygo.json
 var configJSON []byte

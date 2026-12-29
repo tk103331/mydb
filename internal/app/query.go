@@ -22,6 +22,15 @@ func (a *App) queryView(c *ui.Context, tab *Tab) {
 	q := tab.Query
 	t := c.Theme()
 	conn := a.conns[q.connID]
+	blocks := a.syncSQLBlocks(q, conn)
+	activeBlock := -1
+	if conn != nil && len(blocks) > 1 {
+		activeBlock = sqlBlockIndexAtCursor(q, blocks, conn)
+	}
+	runLabel, runTip := a.T("run"), a.T("run_tooltip")
+	if strings.TrimSpace(q.ed.SelectedText()) != "" {
+		runLabel, runTip = a.T("run_selection"), a.T("run_selection_tooltip")
+	}
 
 	// Toolbar above the editor.
 	workspaceToolbar(c, tab.Title, func() {
@@ -36,7 +45,8 @@ func (a *App) queryView(c *ui.Context, tab *Tab) {
 			}
 			ui.Spinner(c).Size(14, 14)
 		} else {
-			a.toolbarButton(c, icPlay, a.T("run"), true, func() { a.runQuery(tab) }).Tooltip(a.T("run_tooltip"))
+			a.toolbarButton(c, icPlay, runLabel, true, func() { a.runQuery(tab) }).Tooltip(runTip)
+			a.toolbarButton(c, icPlay, a.T("run_block"), false, func() { a.runBlockAtCursor(tab) }).Tooltip(a.T("run_block_tooltip"))
 			a.toolbarButton(c, icPlan, a.T("explain"), false, func() { a.explainQuery(tab) }).Tooltip(a.T("explain_tooltip"))
 			a.toolbarButton(c, icFormat, a.T("format"), false, func() { a.formatSQL(tab) }).Tooltip(a.T("format_tooltip"))
 		}
@@ -72,6 +82,7 @@ func (a *App) queryView(c *ui.Context, tab *Tab) {
 			q.ed.Placeholder = a.T("editor_placeholder")
 			q.ed.Font.Size, q.ed.SoftWrap = float32(a.editorSize), a.softWrap
 			q.ed.Label = "SQL editor"
+			a.installSQLBlockDecorations(c, tab, blocks, activeBlock)
 			view := editor.View(c, q.ed).Grow(1).FillWidth()
 			a.trackDraft(c, q)
 			if q.focusEditor {
@@ -433,32 +444,10 @@ func (a *App) runQuery(tab *Tab) {
 	a.prepareVariables(tab, "run", script)
 }
 
-// runCurrentQuery runs the statement under the caret (or the selection when
-// there is one).
+// runCurrentQuery runs the SQL statement block under the caret, or the
+// selection when there is one.
 func (a *App) runCurrentQuery(tab *Tab) {
-	if tab == nil || tab.Query == nil {
-		return
-	}
-	q := tab.Query
-	if q.running {
-		return
-	}
-	if sel := strings.TrimSpace(q.ed.SelectedText()); sel != "" {
-		a.prepareVariables(tab, "run", sel)
-		return
-	}
-	conn := a.conns[q.connID]
-	if conn == nil {
-		a.notify(a.T("connection_not_ready"))
-		return
-	}
-	script := q.ed.Buffer.String()
-	span, ok := sqlutil.StatementAt(script, q.ed.Cursor(), dialectOf(conn.cfg))
-	if !ok {
-		a.notify(a.T("no_statement_at_cursor"))
-		return
-	}
-	a.prepareVariables(tab, "run", span.Text)
+	a.runBlockAtCursor(tab)
 }
 
 // formatSQL pretty-prints the selected SQL, or the whole editor when there

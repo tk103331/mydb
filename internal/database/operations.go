@@ -93,6 +93,30 @@ func (s *Session) ListObjects(ctx context.Context, namespace string) ([]SchemaOb
 			full := "CREATE TRIGGER " + s.kind.QuoteIdent(name) + " " + timing + " " + event + " ON " + s.kind.QuoteIdent(table) + " FOR EACH ROW " + def
 			return SchemaObject{Kind: "trigger", Namespace: namespace, Name: name, Table: table, Definition: full}, true
 		})
+		query(`SELECT event_name, COALESCE(event_definition,''), COALESCE(event_type,''),
+				COALESCE(interval_value,''), COALESCE(interval_field,''),
+				CAST(COALESCE(starts,'') AS CHAR), COALESCE(status,'')
+			FROM information_schema.events WHERE event_schema=? ORDER BY event_name`, []any{namespace}, func(r *sqlRows) (SchemaObject, bool) {
+			var name, body, typ, iv, field, starts, status string
+			if r.scan(&name, &body, &typ, &iv, &field, &starts, &status) != nil {
+				return SchemaObject{}, false
+			}
+			schedule := "EVERY 1 DAY"
+			if strings.EqualFold(typ, "ONE TIME") && strings.TrimSpace(starts) != "" {
+				schedule = "AT '" + strings.ReplaceAll(starts, "'", "''") + "'"
+			} else if strings.TrimSpace(iv) != "" && strings.TrimSpace(field) != "" {
+				schedule = "EVERY " + strings.TrimSpace(iv) + " " + strings.TrimSpace(field)
+				if strings.TrimSpace(starts) != "" {
+					schedule += " STARTS '" + strings.ReplaceAll(starts, "'", "''") + "'"
+				}
+			}
+			def := "CREATE EVENT " + s.kind.QuoteQualified(namespace, name) + " ON SCHEDULE " + schedule
+			if strings.EqualFold(status, "DISABLED") {
+				def += " DISABLE"
+			}
+			def += " DO " + strings.TrimSpace(body)
+			return SchemaObject{Kind: "event", Namespace: namespace, Name: name, Definition: def}, true
+		})
 	case Redshift, Greenplum, CrateDB, Materialize, RisingWave, Snowflake, Trino, Presto, Databricks, Athena:
 		query(`SELECT table_name, COALESCE(view_definition,'') FROM information_schema.views WHERE table_schema=`+s.kind.Placeholder(1)+` ORDER BY table_name`, []any{namespace}, func(r *sqlRows) (SchemaObject, bool) {
 			var name, def string
@@ -260,6 +284,11 @@ func CreateObjectTemplate(kind Kind, objectKind, namespace, name string) string 
 		default:
 			return "CREATE TRIGGER " + q + " AFTER INSERT ON " + kind.QuoteIdent("table_name") + " FOR EACH ROW BEGIN SELECT 1; END;"
 		}
+	case "event":
+		switch kind {
+		case MySQL, MariaDB, TiDB, OceanBase, SingleStore:
+			return "CREATE EVENT " + q + " ON SCHEDULE EVERY 1 DAY DO\nBEGIN\n  SELECT 1;\nEND;"
+		}
 	case "sequence":
 		switch kind {
 		case Postgres, CockroachDB, YugabyteDB, TimescaleDB, Greenplum, SQLServer, Oracle:
@@ -287,7 +316,7 @@ func DropObjectSQL(kind Kind, objectKind, namespace, name string) (string, error
 			verb = "DROP VIEW "
 		}
 		return verb + q, nil
-	case "function", "procedure", "trigger", "sequence", "dictionary":
+	case "function", "procedure", "trigger", "event", "sequence", "dictionary":
 		return "DROP " + strings.ToUpper(base) + " " + q, nil
 	default:
 		return "", fmt.Errorf("unsupported object type %q", objectKind)

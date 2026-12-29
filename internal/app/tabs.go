@@ -86,6 +86,11 @@ type QueryTab struct {
 	focusEditor       bool
 	pendingHistory    *store.HistoryEntry
 	seq               int
+
+	blocks        []sqlBlock
+	blocksVersion uint64
+	blocksDialect sqlutil.Dialect
+	blocksInit    bool
 }
 
 // TableTab is a paged view of one table, with a structure sub-view.

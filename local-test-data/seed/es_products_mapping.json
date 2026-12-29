@@ -1,0 +1,17 @@
+{
+  "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+  },
+  "mappings": {
+    "properties": {
+      "product_id": {"type": "long"},
+      "name": {"type": "text", "fields": {"keyword": {"type": "keyword"}}},
+      "category": {"type": "keyword"},
+      "price": {"type": "double"},
+      "stock": {"type": "integer"},
+      "tags": {"type": "keyword"},
+      "created_at": {"type": "date"}
+    }
+  }
+}

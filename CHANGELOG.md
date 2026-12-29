@@ -4,6 +4,44 @@ All notable changes to MyDB are documented in this file. The section of the
 current version is included in the release notes of updates built with
 `go tool mygo build`.
 
+## 0.7.0
+
+### Connection tree and management
+
+- **DBX-style connection tree**: connections now expand to databases/schemas
+  with categorized folders for Tables, Views, Procedures, Functions, Triggers,
+  Events, Sequences and Queries. Folders show object counts and color icons,
+  empty categories stay hidden except where the engine supports creating those
+  objects, search reveals matching folders, and a Users & Permissions leaf is
+  shown for SQL engines. MySQL and MariaDB schema loading also lists events.
+- **Management entry points**: connection context menus and the command palette
+  now expose Users & Permissions, Server Activity, Server Information, Compare
+  Table Structure, Compare Table Data, Transfer Data, Restore SQL, Database
+  Objects and ER Diagram, with engine-aware enablement and read-only guards.
+
+### SQL editor
+
+- **SQL statement blocks**: scripts are recognized as executable blocks using
+  a dialect-aware lexer that handles semicolons, strings, comments, PostgreSQL
+  dollar quotes, MySQL `DELIMITER` and routine/trigger `BEGIN … END` bodies.
+  Multi-block scripts show an inline **Run block** bar above each block,
+  clicking a line number runs its block, and **Run Block** or `⌘⇧⏎` runs the
+  block under the caret. Selecting text switches the toolbar to **Run
+  Selection** and `⌘⏎` runs only the selection, while destructive statements
+  still ask for confirmation.
+
+### Test data and tooling
+
+- **Expanded local test data**: seeded additional products (8 rows), views,
+  audit tables, routines, triggers, events, sequences, indexes, MongoDB reviews
+  and Redis keys for the baseline engines, plus dedicated seed files for
+  MariaDB, ClickHouse, CockroachDB, TiDB, SQL Server and Oracle.
+- **Local test script**: `scripts/local-test-db.sh` now manages SQLite plus all
+  eleven Docker test instances with `start`, `seed`, `status`, `stop`, `down`
+  and `reset`; `status` reports row/object counts and connection info for every
+  engine, and live integration/UI tests cover MariaDB, ClickHouse, CockroachDB,
+  TiDB, SQL Server and Oracle.
+
 ## 0.6.0
 
 ### Database engines

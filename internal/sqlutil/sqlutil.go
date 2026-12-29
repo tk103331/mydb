@@ -32,7 +32,8 @@ type Span struct {
 func Spans(script string, d Dialect) []Span {
 	var out []Span
 	start, i, n := 0, 0, len(script)
-	// Trigger bodies (CREATE TRIGGER ... BEGIN ... END, and MySQL
+	delimiter := ";"
+	// Trigger/routine bodies (CREATE TRIGGER ... BEGIN ... END, and MySQL
 	// CASE ... END) hold semicolons that do not end the statement.
 	sawCreate, isTrigger := false, false
 	wordCount, blockDepth := 0, 0
@@ -50,6 +51,44 @@ func Spans(script string, d Dialect) []Span {
 		}
 	}
 	for i < n {
+		// MySQL scripts may switch the statement delimiter with a
+		// DELIMITER line, for example before a stored procedure or trigger.
+		if d == MySQL && delimiter != ";" && strings.HasPrefix(script[i:], delimiter) {
+			emit(i)
+			resetTrigger()
+			i += len(delimiter)
+			start = i
+			continue
+		}
+		if d == MySQL && (i == 0 || script[i-1] == '\n') {
+			j := i
+			for j < n && (script[j] == ' ' || script[j] == '\t') {
+				j++
+			}
+			if j+9 <= n && strings.EqualFold(script[j:j+9], "DELIMITER") && (j+9 == n || isSpace(script[j+9])) {
+				if i > start {
+					emit(i)
+				}
+				lineEnd := strings.IndexByte(script[j:], '\n')
+				if lineEnd < 0 {
+					lineEnd = n
+				} else {
+					lineEnd += j
+				}
+				next := strings.TrimSpace(script[j+9 : lineEnd])
+				if next == "" {
+					next = ";"
+				}
+				delimiter = next
+				resetTrigger()
+				i = lineEnd
+				if i < n && script[i] == '\n' {
+					i++
+				}
+				start = i
+				continue
+			}
+		}
 		c := script[i]
 		switch {
 		case c == '\'':
@@ -73,7 +112,7 @@ func Spans(script string, d Dialect) []Span {
 			} else {
 				i++
 			}
-		case c == ';':
+		case c == ';' && delimiter == ";":
 			if isTrigger && blockDepth > 0 {
 				i++
 				continue
@@ -89,11 +128,11 @@ func Spans(script string, d Dialect) []Span {
 			}
 			w := strings.ToUpper(script[i:j])
 			wordCount++
-			if !isTrigger && wordCount <= 5 {
+			if !isTrigger && wordCount <= 8 {
 				switch {
 				case w == "CREATE":
 					sawCreate = true
-				case w == "TRIGGER" && sawCreate:
+				case (w == "TRIGGER" || w == "PROCEDURE" || w == "FUNCTION" || w == "EVENT") && sawCreate:
 					isTrigger = true
 				}
 			}
