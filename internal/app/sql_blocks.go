@@ -11,6 +11,8 @@ import (
 	"mydb/internal/sqlutil"
 )
 
+const sqlBarHeight = float32(22)
+
 // sqlBlock is one recognized SQL statement block in a query editor.
 type sqlBlock struct {
 	Index     int // 1-based block number
@@ -215,7 +217,7 @@ func (a *App) sqlEditorOverlay(c *ui.Context, tab *Tab, blocks []sqlBlock, view 
 				meta += " " + word
 			}
 		}
-		a.sqlFloatingBar(c, x, y, false, meta, a.T("selection_bar"), []sqlBarAction{
+		a.sqlFloatingBar(c, x, y, meta, a.T("selection_bar"), []sqlBarAction{
 			{icon: icPlay, text: a.T("run_selection"), label: a.T("selection_run"), tooltip: a.T("run_selection_tooltip"), primary: true, disabled: q.running, run: func() { a.runQuery(tab) }},
 			{icon: icPlan, text: a.T("explain"), label: a.T("selection_explain"), tooltip: a.T("explain_tooltip"), disabled: q.running, run: func() { a.explainQuery(tab) }},
 			{icon: icFormat, text: a.T("format"), label: a.T("selection_format"), tooltip: a.T("format_tooltip"), run: func() { a.formatSQL(tab) }},
@@ -233,14 +235,16 @@ func (a *App) sqlEditorOverlay(c *ui.Context, tab *Tab, blocks []sqlBlock, view 
 		return
 	}
 
-	_, py, _ := view.PointerPosition()
+	px, py, _ := view.PointerPosition()
 	overEditor := view.Hovered()
 	inBlock := false
+	hoverLine := -1
 	if overEditor {
 		line := sqlEditorLineAtY(q.ed, py)
 		if idx := sqlBlockIndexContainingLine(blocks, line); idx >= 0 {
 			q.hoverBlock = blocks[idx].Index
 			inBlock = true
+			hoverLine = line
 			q.hoverHideAt = time.Time{}
 		}
 	}
@@ -250,25 +254,14 @@ func (a *App) sqlEditorOverlay(c *ui.Context, tab *Tab, blocks []sqlBlock, view 
 		return
 	}
 	blk := blocks[q.hoverBlock-1]
-	rect, ok := q.ed.Rect(blk.Start)
-	if !ok {
+	if _, ok := q.ed.Rect(blk.Start); !ok {
 		q.hoverBlock = 0
 		q.hoverHideAt = time.Time{}
 		return
 	}
-	lastOff := blk.Start
-	if blk.End > blk.Start {
-		lastOff = blk.End - 1
-	}
-	lastRect, ok := q.ed.Rect(lastOff)
-	if !ok {
-		lastRect = rect
-	}
-	_, y, visible := a.sqlFloatingAnchor(view, q.ed, rect, lastRect, 0)
-	if !visible {
-		q.hoverBlock = 0
-		q.hoverHideAt = time.Time{}
-		return
+	if inBlock {
+		q.hoverBarX = sqlFloatingNearX(view, px, 400)
+		q.hoverBarY = sqlFloatingBlockY(q.ed, hoverLine)
 	}
 	meta := fmt.Sprintf("%s  %s", a.Tf("block_button", blk.Index), sqlLineRange(blk.StartLine, blk.EndLine))
 	if conn := a.conns[q.connID]; conn != nil {
@@ -276,9 +269,7 @@ func (a *App) sqlEditorOverlay(c *ui.Context, tab *Tab, blocks []sqlBlock, view 
 			meta += "  " + word
 		}
 	}
-	// Right-align block actions over the block's top edge so the bar does
-	// not cover the left part of the preceding statement while hovering.
-	bar := a.sqlFloatingBar(c, 0, y, true, meta, a.Tf("block_bar", blk.Index), []sqlBarAction{
+	bar := a.sqlFloatingBar(c, q.hoverBarX, q.hoverBarY, meta, a.Tf("block_bar", blk.Index), []sqlBarAction{
 		{icon: icPlay, text: a.T("run"), label: a.Tf("block_run", blk.Index), tooltip: a.T("block_run_tooltip"), primary: true, disabled: q.running, run: func() { a.runSQLBlock(tab, blk) }},
 		{icon: icPlan, text: a.T("explain"), label: a.Tf("block_explain", blk.Index), tooltip: a.T("explain_tooltip"), disabled: q.running, run: func() { a.explainSQLBlock(tab, blk) }},
 		{icon: icFormat, text: a.T("format"), label: a.Tf("block_format", blk.Index), tooltip: a.T("format_tooltip"), run: func() { a.formatSQLBlock(tab, blk) }},
@@ -318,7 +309,7 @@ func (a *App) sqlFloatingAnchor(view ui.Element, st *editor.State, first, last u
 	if b := view.Bounds(); b.W > 0 {
 		x = min(x, max(10, b.W-340))
 	}
-	const barH = float32(28)
+	const barH = sqlBarHeight
 	y = first.Y - barH - gap
 	if y < 2 {
 		y = last.Y + last.H + gap
@@ -329,25 +320,55 @@ func (a *App) sqlFloatingAnchor(view ui.Element, st *editor.State, first, last u
 	return x, y, true
 }
 
+// sqlFloatingNearX centers a bar of the given width near the pointer,
+// clamped into the editor so it stays reachable without leaving the view.
+func sqlFloatingNearX(view ui.Element, px, width float32) float32 {
+	x := px - width/2
+	if b := view.Bounds(); b.W > 0 {
+		x = max(10, min(x, max(10, b.W-width-10)))
+	} else {
+		x = max(10, x)
+	}
+	return x
+}
+
+// sqlFloatingBlockY places the block action bar directly above the hovered
+// line, or directly below it when the line is at the top edge, so the bar
+// stays close to the pointer without covering the first line.
+func sqlFloatingBlockY(st *editor.State, line int) float32 {
+	if st == nil || st.Buffer == nil || line < 0 || line >= st.Buffer.LineCount() {
+		return 2
+	}
+	off := st.Buffer.Offset(editor.Pos{Line: line})
+	r, ok := st.Rect(off)
+	if !ok {
+		return 2
+	}
+	const barH = sqlBarHeight
+	y := r.Y - barH
+	if y < 2 {
+		y = r.Y + r.H
+	}
+	if vh := float32(st.ViewportHeight()); vh > 0 && y > vh-barH-2 {
+		y = max(2, vh-barH-2)
+	}
+	return y
+}
+
 // sqlFloatingBar builds the elevated action bar shared by statement blocks
 // and text selections.
-func (a *App) sqlFloatingBar(c *ui.Context, x, y float32, rightAlign bool, meta, label string, actions []sqlBarAction) ui.Element {
+func (a *App) sqlFloatingBar(c *ui.Context, x, y float32, meta, label string, actions []sqlBarAction) ui.Element {
 	t := c.Theme()
-	bar := ui.Row(c).Key("sql floating actions").Absolute().Top(y).Height(28).
-		Padding(0, 5).Gap(2).AlignItems(ui.Center).Radius(7).
+	bar := ui.Row(c).Key("sql floating actions").Absolute().Left(x).Top(y).Height(sqlBarHeight).
+		Padding(0, 4).Gap(2).AlignItems(ui.Center).Radius(6).
 		Background(t.Background).Border(1, t.Border).
 		Shadow(0, 2, 10, 0, ui.RGBA(0, 0, 0, 0.16)).Label(label)
-	if rightAlign {
-		bar.Right(14)
-	} else {
-		bar.Left(x)
-	}
 	bar.Children(func() {
-		ui.Text(c, meta).FontSize(11).FontWeight(600).TextColor(t.TextMuted).SingleLine().Padding(0, 3, 0, 5)
-		ui.Box(c).Width(1).Height(14).Background(t.Border).Shrink(0)
+		ui.Text(c, meta).FontSize(10.5).FontWeight(600).TextColor(t.TextMuted).SingleLine().Padding(0, 3, 0, 4)
+		ui.Box(c).Width(1).Height(12).Background(t.Border).Shrink(0)
 		for _, act := range actions {
 			act := act
-			btn := ui.ButtonBase(c).Height(22).Padding(0, 6).Gap(4).Radius(4).
+			btn := ui.ButtonBase(c).Height(18).Padding(0, 5).Gap(3).Radius(4).
 				Label(act.label).Tooltip(act.tooltip).KeepFocus().Disabled(act.disabled)
 			color := t.Text
 			if act.primary {
@@ -368,8 +389,8 @@ func (a *App) sqlFloatingBar(c *ui.Context, x, y float32, rightAlign bool, meta,
 				}
 			}
 			btn.Children(func() {
-				ui.Icon(c, act.icon).Size(11, 11).TextColor(color)
-				ui.Text(c, act.text).FontSize(11).FontWeight(550).TextColor(color).SingleLine()
+				ui.Icon(c, act.icon).Size(10, 10).TextColor(color)
+				ui.Text(c, act.text).FontSize(10.5).FontWeight(550).TextColor(color).SingleLine()
 			})
 			if btn.Clicked() && act.run != nil {
 				act.run()

@@ -92,6 +92,8 @@ type QueryTab struct {
 	blocksDialect sqlutil.Dialect
 	blocksInit    bool
 	hoverBlock    int       // 1-based block with the floating action bar, 0 for none
+	hoverBarX     float32   // horizontal anchor of the block bar near the pointer
+	hoverBarY     float32   // vertical anchor of the block bar near the pointer line
 	hoverHideAt   time.Time // when an unhovered block bar hides
 }
 

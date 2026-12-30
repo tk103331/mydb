@@ -64,7 +64,7 @@ func TestSQLBlockBarsAndSelectionExecution(t *testing.T) {
 	}
 
 	// Hovering a block shows the floating action bar above it.
-	hoverLine(blocks[1].StartLine)
+	hoverLine(blocks[1].StartLine + 1)
 	if !tt.HasText("Block 2") || !tt.HasText("Run") || !tt.HasText("Explain") || !tt.HasText("Format") || !tt.HasText("Copy") {
 		t.Fatalf("hover bar missing actions: %v", tt.Texts())
 	}
@@ -79,9 +79,17 @@ func TestSQLBlockBarsAndSelectionExecution(t *testing.T) {
 	if !found {
 		t.Fatalf("hover bar missing")
 	}
-	lineOff := q.ed.Buffer.Offset(editor.Pos{Line: blocks[1].StartLine})
+	hoverRect, _ := q.ed.Rect(q.ed.Buffer.Offset(editor.Pos{Line: blocks[1].StartLine + 1}))
+	hoverTop := editorRect.Y + hoverRect.Y
+	if barRect.Y < hoverTop+hoverRect.H && barRect.Y+barRect.H > hoverTop {
+		t.Fatalf("hover bar %+v covers hovered line y=%v", barRect, hoverTop)
+	}
+	lineOff := q.ed.Buffer.Offset(editor.Pos{Line: blocks[1].StartLine + 1})
 	lineRect, _ := q.ed.Rect(lineOff)
 	fromX, fromY := editorRect.X+lineRect.X+30, editorRect.Y+lineRect.Y+lineRect.H/2
+	if fromX < barRect.X || fromX > barRect.X+barRect.W {
+		t.Fatalf("block bar %+v should sit near pointer x=%v", barRect, fromX)
+	}
 	toX, toY := barRect.X+barRect.W/2, barRect.Y+barRect.H/2
 	for i := 1; i <= 8; i++ {
 		f := float32(i) / 8
@@ -103,7 +111,7 @@ func TestSQLBlockBarsAndSelectionExecution(t *testing.T) {
 	}
 
 	// Explain and Format work on the hovered block.
-	hoverLine(blocks[1].StartLine)
+	hoverLine(blocks[1].StartLine + 1)
 	if err := tt.Click("Explain block 2"); err != nil {
 		t.Fatalf("click block 2 explain: %v (%v)", err, tt.Texts())
 	}

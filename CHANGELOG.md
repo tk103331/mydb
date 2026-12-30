@@ -13,10 +13,11 @@ current version is included in the release notes of updates built with
   **Run**, **Explain**, **Format** and **Copy SQL**, instead of keeping a bar
   above every block. The bar stays while the pointer moves onto its buttons and
   hides after a short hover grace period when the pointer leaves the editor;
-  the bar sits flush against the block and the grace period lets the pointer
-  cross onto the bar without dismissing it; when a block starts at the top edge
-  the bar drops below it so the first line is never covered; clicking a line
-  number and the toolbar **Run Block** shortcut keep working.
+  the compact bar sits near the pointer above the hovered line, flush against
+  it, and the grace period lets the pointer cross onto the bar without
+  dismissing it; when the hovered line is at the top edge the bar drops below
+  it so the first line is never covered; clicking a line number and the
+  toolbar **Run Block** shortcut keep working.
 - **Floating selection actions**: selecting SQL text shows the same action bar
   above the selection with **Run Selection**, **Explain**, **Format** and
   **Copy SQL**. Actions keep the selection and editor focus, the bar follows
